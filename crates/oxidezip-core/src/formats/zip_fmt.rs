@@ -1,25 +1,34 @@
-//! ZIP archive handling with AES-256 encryption, smart UTF-8/GBK filename decoding,
-//! and strict Zip Slip / Zip Bomb protection.
+//! ZIP archive handling with multi-core parallel compression & extraction,
+//! High-Speed Archiving (auto-store incompressible media), AES-256 encryption,
+//! smart UTF-8/GBK filename decoding, and strict Zip Slip / Zip Bomb protection.
 
 use crate::error::{OxideError, Result};
 use crate::format::ArchiveFormat;
 use crate::options::{
-    clamp_level, map_zstd_level, ArchiveEntry, CancelToken, CompressOptions, ExtractOptions,
-    OperationSummary, ProgressCallback, ProgressEvent, TestResult, ZipMethod,
+    clamp_level, effective_threads, is_incompressible_extension, map_zstd_level, ArchiveEntry,
+    CancelToken, CompressOptions, ExtractOptions, OperationSummary, ProgressCallback,
+    ProgressEvent, TestResult, ZipMethod,
 };
 use crate::security::{
-    copy_limited, normalize_entry_path, resolve_overwrite_path, resolve_safe_destination,
-    sanitize_archive_path, strip_leading_components, BudgetTracker,
+    copy_limited, copy_limited_with_buf, normalize_entry_path, resolve_overwrite_path,
+    resolve_safe_destination_with_canon, sanitize_archive_path, strip_leading_components,
+    BudgetTracker,
 };
 use crate::smart_extract::determine_extract_root;
 use crate::walk::collect_inputs;
+use rayon::prelude::*;
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 use zip::result::ZipError;
-use zip::write::SimpleFileOptions;
+use zip::write::{PreparedZipFile, SimpleFileOptions, ZipFileBuilder};
 use zip::{AesMode, CompressionMethod, DateTime, ZipArchive, ZipWriter};
+
+const PARALLEL_FILE_MAX_BYTES: u64 = 32 * 1024 * 1024;
+const PARALLEL_BATCH_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Decode ZIP entry name bytes: prefer strict UTF-8, otherwise fall back to GBK/CP936
 /// so legacy Windows Chinese ZIP archives display cleanly without mojibake.
@@ -99,9 +108,10 @@ fn build_file_options<'a>(
     options: &'a CompressOptions,
     modified: Option<i64>,
     size: u64,
+    force_store: bool,
 ) -> zip::write::FileOptions<'a, 'a, ()> {
     let lvl = clamp_level(options.level);
-    let (method, level_opt): (CompressionMethod, Option<i64>) = if lvl == 0 {
+    let (method, level_opt): (CompressionMethod, Option<i64>) = if lvl == 0 || force_store {
         (CompressionMethod::Stored, None)
     } else {
         match options.zip_method {
@@ -128,6 +138,82 @@ fn build_file_options<'a>(
     fopts
 }
 
+fn sanitize_zip_name(raw_path: &str) -> Result<String> {
+    let safe_rel = sanitize_archive_path(raw_path)?;
+    Ok(safe_rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/"))
+}
+
+struct PendingFile {
+    zip_name: String,
+    disk_path: PathBuf,
+    size: u64,
+    modified: Option<i64>,
+    force_store: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flush_parallel_batch(
+    writer: &mut ZipWriter<BufWriter<File>>,
+    pool: &rayon::ThreadPool,
+    batch: &mut Vec<PendingFile>,
+    options: &CompressOptions,
+    entries_done: &mut usize,
+    entries_total: usize,
+    bytes_done: &mut u64,
+    bytes_total: u64,
+    progress: Option<&ProgressCallback>,
+    cancel: &CancelToken,
+) -> Result<()> {
+    if batch.is_empty() {
+        return Ok(());
+    }
+    let items = std::mem::take(batch);
+    let prepared: Vec<Result<(String, u64, PreparedZipFile)>> = pool.install(|| {
+        items
+            .par_iter()
+            .map(|item| {
+                cancel.check()?;
+                let fopts = build_file_options(options, item.modified, item.size, item.force_store);
+                let mut builder =
+                    ZipFileBuilder::new(&item.zip_name, fopts).map_err(map_zip_error)?;
+                let mut src = BufReader::with_capacity(128 * 1024, File::open(&item.disk_path)?);
+                let mut buf = vec![0u8; 128 * 1024];
+                loop {
+                    cancel.check()?;
+                    let n = src.read(&mut buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    builder.write_all(&buf[..n])?;
+                }
+                let prep = builder.finish().map_err(map_zip_error)?;
+                Ok((item.zip_name.clone(), item.size, prep))
+            })
+            .collect()
+    });
+
+    for res in prepared {
+        let (zip_name, size, prep) = res?;
+        writer.add_prepared_file(prep).map_err(map_zip_error)?;
+        *entries_done += 1;
+        *bytes_done = bytes_done.saturating_add(size);
+        if let Some(cb) = progress {
+            cb(ProgressEvent {
+                current_file: zip_name,
+                entries_done: *entries_done,
+                entries_total,
+                bytes_processed: *bytes_done,
+                bytes_total,
+            });
+        }
+    }
+    Ok(())
+}
+
 pub fn compress(
     inputs: &[PathBuf],
     output: &Path,
@@ -151,49 +237,161 @@ pub fn compress(
     }
 
     let file = File::create(output)?;
-    let mut writer = ZipWriter::new(BufWriter::with_capacity(64 * 1024, file));
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut done_bytes = 0u64;
+    let mut writer = ZipWriter::new(BufWriter::with_capacity(256 * 1024, file));
+    let threads = effective_threads(options.threads);
+    let is_encrypted = options.password.as_deref().is_some_and(|p| !p.is_empty());
+    let use_parallel = !is_encrypted && threads > 1;
 
-    for (idx, entry) in entries.iter().enumerate() {
-        cancel.check()?;
-        let safe_rel = sanitize_archive_path(&entry.archive_path)?;
-        if safe_rel.as_os_str().is_empty() {
-            continue;
-        }
-        let zip_name = safe_rel
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/");
+    let mut entries_done = 0usize;
+    let mut bytes_done = 0u64;
+    let mut stream_buf = vec![0u8; 256 * 1024];
 
-        let fopts = build_file_options(options, entry.modified, entry.size);
-        if entry.is_dir {
-            writer
-                .add_directory(format!("{zip_name}/"), fopts)
-                .map_err(map_zip_error)?;
-        } else {
-            writer.start_file(&zip_name, fopts).map_err(map_zip_error)?;
-            let mut src = BufReader::with_capacity(64 * 1024, File::open(&entry.disk_path)?);
-            loop {
-                cancel.check()?;
-                let n = src.read(&mut buf)?;
-                if n == 0 {
-                    break;
+    if use_parallel {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .map_err(|e| OxideError::Codec(format!("Failed to create thread pool: {e}")))?;
+        let max_batch_files = (threads * 2).max(4);
+        let mut batch: Vec<PendingFile> = Vec::with_capacity(max_batch_files);
+        let mut batch_bytes = 0u64;
+        let mut large_files: Vec<PendingFile> = Vec::new();
+
+        for entry in &entries {
+            cancel.check()?;
+            let zip_name = sanitize_zip_name(&entry.archive_path)?;
+            if zip_name.is_empty() {
+                continue;
+            }
+            if entry.is_dir {
+                let fopts = build_file_options(options, entry.modified, 0, true);
+                writer
+                    .add_directory(format!("{zip_name}/"), fopts)
+                    .map_err(map_zip_error)?;
+                entries_done += 1;
+                if let Some(ref cb) = progress {
+                    cb(ProgressEvent {
+                        current_file: zip_name,
+                        entries_done,
+                        entries_total: entries.len(),
+                        bytes_processed: bytes_done,
+                        bytes_total,
+                    });
                 }
-                writer.write_all(&buf[..n])?;
-                done_bytes += n as u64;
+            } else {
+                let force_store =
+                    options.auto_store_incompressible && is_incompressible_extension(&zip_name);
+                let pf = PendingFile {
+                    zip_name,
+                    disk_path: entry.disk_path.clone(),
+                    size: entry.size,
+                    modified: entry.modified,
+                    force_store,
+                };
+                if entry.size > PARALLEL_FILE_MAX_BYTES {
+                    large_files.push(pf);
+                } else {
+                    if !batch.is_empty()
+                        && (batch.len() >= max_batch_files
+                            || batch_bytes.saturating_add(entry.size) > PARALLEL_BATCH_MAX_BYTES)
+                    {
+                        flush_parallel_batch(
+                            &mut writer,
+                            &pool,
+                            &mut batch,
+                            options,
+                            &mut entries_done,
+                            entries.len(),
+                            &mut bytes_done,
+                            bytes_total,
+                            progress.as_ref(),
+                            cancel,
+                        )?;
+                        batch_bytes = 0;
+                    }
+                    batch_bytes = batch_bytes.saturating_add(entry.size);
+                    batch.push(pf);
+                }
             }
         }
 
-        if let Some(ref cb) = progress {
-            cb(ProgressEvent {
-                current_file: zip_name,
-                entries_done: idx + 1,
-                entries_total: entries.len(),
-                bytes_processed: done_bytes,
-                bytes_total,
-            });
+        flush_parallel_batch(
+            &mut writer,
+            &pool,
+            &mut batch,
+            options,
+            &mut entries_done,
+            entries.len(),
+            &mut bytes_done,
+            bytes_total,
+            progress.as_ref(),
+            cancel,
+        )?;
+
+        for lf in large_files {
+            cancel.check()?;
+            let fopts = build_file_options(options, lf.modified, lf.size, lf.force_store);
+            writer
+                .start_file(&lf.zip_name, fopts)
+                .map_err(map_zip_error)?;
+            let mut src = BufReader::with_capacity(256 * 1024, File::open(&lf.disk_path)?);
+            loop {
+                cancel.check()?;
+                let n = src.read(&mut stream_buf)?;
+                if n == 0 {
+                    break;
+                }
+                writer.write_all(&stream_buf[..n])?;
+                bytes_done += n as u64;
+            }
+            entries_done += 1;
+            if let Some(ref cb) = progress {
+                cb(ProgressEvent {
+                    current_file: lf.zip_name,
+                    entries_done,
+                    entries_total: entries.len(),
+                    bytes_processed: bytes_done,
+                    bytes_total,
+                });
+            }
+        }
+    } else {
+        for entry in &entries {
+            cancel.check()?;
+            let zip_name = sanitize_zip_name(&entry.archive_path)?;
+            if zip_name.is_empty() {
+                continue;
+            }
+            let force_store = !entry.is_dir
+                && options.auto_store_incompressible
+                && is_incompressible_extension(&zip_name);
+            let fopts = build_file_options(options, entry.modified, entry.size, force_store);
+            if entry.is_dir {
+                writer
+                    .add_directory(format!("{zip_name}/"), fopts)
+                    .map_err(map_zip_error)?;
+            } else {
+                writer.start_file(&zip_name, fopts).map_err(map_zip_error)?;
+                let mut src = BufReader::with_capacity(256 * 1024, File::open(&entry.disk_path)?);
+                loop {
+                    cancel.check()?;
+                    let n = src.read(&mut stream_buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    writer.write_all(&stream_buf[..n])?;
+                    bytes_done += n as u64;
+                }
+            }
+            entries_done += 1;
+            if let Some(ref cb) = progress {
+                cb(ProgressEvent {
+                    current_file: zip_name,
+                    entries_done,
+                    entries_total: entries.len(),
+                    bytes_processed: bytes_done,
+                    bytes_total,
+                });
+            }
         }
     }
 
@@ -210,7 +408,7 @@ pub fn compress(
 }
 
 pub fn list(path: &Path) -> Result<Vec<ArchiveEntry>> {
-    let file = BufReader::new(File::open(path)?);
+    let file = BufReader::with_capacity(64 * 1024, File::open(path)?);
     let archive = ZipArchive::new(file).map_err(map_zip_error)?;
     let mut entries = Vec::with_capacity(archive.len());
 
@@ -252,15 +450,31 @@ fn open_zip_entry<'a, R: Read + io::Seek>(
     }
 }
 
-pub fn extract(
+fn matches_any_target(entry_path: &str, targets: &[String]) -> bool {
+    let norm = normalize_entry_path(entry_path);
+    targets.iter().any(|raw| {
+        let t = normalize_entry_path(raw);
+        !t.is_empty() && (norm == t || norm.starts_with(&format!("{t}/")))
+    })
+}
+
+struct ExtractFileTask {
+    index: usize,
+    decoded_name: String,
+    final_path: PathBuf,
+}
+
+pub fn extract_selected(
     archive_path: &Path,
+    selected: Option<&[String]>,
+    flatten: bool,
     dest: &Path,
     options: &ExtractOptions,
     progress: Option<ProgressCallback>,
     cancel: &CancelToken,
 ) -> Result<OperationSummary> {
     let start = Instant::now();
-    let file = BufReader::new(File::open(archive_path)?);
+    let file = BufReader::with_capacity(64 * 1024, File::open(archive_path)?);
     let mut archive = ZipArchive::new(file).map_err(map_zip_error)?;
     let total = archive.len();
     if total > options.max_entries {
@@ -270,69 +484,170 @@ pub fn extract(
     }
 
     let mut entry_paths = Vec::with_capacity(total);
+    let mut is_dirs = Vec::with_capacity(total);
     let mut bytes_total = 0u64;
     for i in 0..total {
         let meta = archive.by_index_data(i).map_err(map_zip_error)?;
-        entry_paths.push(decode_zip_filename(meta.name_raw()));
-        if !meta.is_dir() {
+        let decoded = decode_zip_filename(meta.name_raw());
+        let is_dir = meta.is_dir() || decoded.ends_with('/') || decoded.ends_with('\\');
+        if !is_dir && selected.is_none_or(|s| matches_any_target(&decoded, s)) {
             bytes_total = bytes_total.saturating_add(meta.size());
         }
+        entry_paths.push(decoded);
+        is_dirs.push(is_dir);
     }
 
-    let root = determine_extract_root(dest, archive_path, &entry_paths, options.smart_extract);
+    let root = if selected.is_none() && options.smart_extract {
+        determine_extract_root(dest, archive_path, &entry_paths, true)
+    } else {
+        dest.to_path_buf()
+    };
     fs::create_dir_all(&root)?;
+    let canon_root = fs::canonicalize(&root)?;
 
-    let budget = BudgetTracker::new(options.max_total_size);
-    let pw = options.password.as_deref();
-    let mut bytes_out = 0u64;
+    let mut dirs_to_create: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut file_tasks: Vec<ExtractFileTask> = Vec::new();
+    let mut matched_entries = 0usize;
 
     for (i, decoded) in entry_paths.iter().enumerate() {
         cancel.check()?;
+        if selected.is_some_and(|s| !matches_any_target(decoded, s)) {
+            continue;
+        }
+        matched_entries += 1;
         let rel = sanitize_archive_path(decoded)?;
-        let Some(rel) = strip_leading_components(&rel, options.strip_components) else {
+        let Some(rel) = (if selected.is_some() {
+            Some(rel)
+        } else {
+            strip_leading_components(&rel, options.strip_components)
+        }) else {
             continue;
         };
         if rel.as_os_str().is_empty() {
             continue;
         }
-        let target = resolve_safe_destination(&root, &rel)?;
 
-        let mut zf = open_zip_entry(&mut archive, i, pw)?;
-        let is_dir = zf.is_dir() || decoded.ends_with('/') || decoded.ends_with('\\');
-        if is_dir {
-            fs::create_dir_all(&target)?;
-        } else {
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
+        if is_dirs[i] {
+            if !flatten {
+                let target = resolve_safe_destination_with_canon(&root, &canon_root, &rel)?;
+                dirs_to_create.insert(target);
             }
-            let Some(final_path) = resolve_overwrite_path(&target, options.overwrite)? else {
-                continue;
-            };
-            let mut out = File::create(&final_path)?;
-            let n = copy_limited(&mut zf, &mut out, &budget, cancel)?;
-            out.flush()?;
-            bytes_out += n;
+            continue;
         }
 
-        if let Some(ref cb) = progress {
-            cb(ProgressEvent {
-                current_file: decoded.clone(),
-                entries_done: i + 1,
-                entries_total: total,
-                bytes_processed: bytes_out,
-                bytes_total,
-            });
+        let target = if flatten {
+            let Some(fname) = rel.file_name() else {
+                continue;
+            };
+            resolve_safe_destination_with_canon(&root, &canon_root, Path::new(fname))?
+        } else {
+            resolve_safe_destination_with_canon(&root, &canon_root, &rel)?
+        };
+        if let Some(parent) = target.parent() {
+            dirs_to_create.insert(parent.to_path_buf());
+        }
+        let Some(final_path) = resolve_overwrite_path(&target, options.overwrite)? else {
+            continue;
+        };
+        file_tasks.push(ExtractFileTask {
+            index: i,
+            decoded_name: decoded.clone(),
+            final_path,
+        });
+    }
+
+    if let Some(sel) = selected {
+        if matched_entries == 0 {
+            return Err(OxideError::EntryNotFound(sel.join(", ")));
+        }
+    }
+
+    for dir in dirs_to_create {
+        fs::create_dir_all(dir)?;
+    }
+
+    let budget = BudgetTracker::new(options.max_total_size);
+    let pw = options.password.as_deref();
+    let task_count = file_tasks.len();
+    let mut bytes_out = 0u64;
+
+    if task_count >= 2 && effective_threads(0) > 1 {
+        let done_counter = AtomicUsize::new(0);
+        let bytes_counter = AtomicU64::new(0);
+        let workers = effective_threads(0)
+            .min(8)
+            .min(task_count.div_ceil(4))
+            .max(1);
+        let chunk_size = task_count.div_ceil(workers);
+
+        file_tasks
+            .par_chunks(chunk_size)
+            .try_for_each(|chunk| -> Result<()> {
+                let f = BufReader::with_capacity(64 * 1024, File::open(archive_path)?);
+                let mut local_arc = ZipArchive::new(f).map_err(map_zip_error)?;
+                let mut copy_buf = vec![0u8; 64 * 1024];
+                for task in chunk {
+                    cancel.check()?;
+                    let mut zf = open_zip_entry(&mut local_arc, task.index, pw)?;
+                    let mut out =
+                        BufWriter::with_capacity(64 * 1024, File::create(&task.final_path)?);
+                    let n =
+                        copy_limited_with_buf(&mut zf, &mut out, &mut copy_buf, &budget, cancel)?;
+                    out.flush()?;
+                    let done = done_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                    let total_written = bytes_counter.fetch_add(n, Ordering::Relaxed) + n;
+                    if let Some(ref cb) = progress {
+                        cb(ProgressEvent {
+                            current_file: task.decoded_name.clone(),
+                            entries_done: done,
+                            entries_total: task_count,
+                            bytes_processed: total_written,
+                            bytes_total,
+                        });
+                    }
+                }
+                Ok(())
+            })?;
+        bytes_out = bytes_counter.load(Ordering::Relaxed);
+    } else {
+        let mut copy_buf = vec![0u8; 64 * 1024];
+        for (idx, task) in file_tasks.iter().enumerate() {
+            cancel.check()?;
+            let mut zf = open_zip_entry(&mut archive, task.index, pw)?;
+            let mut out = BufWriter::with_capacity(64 * 1024, File::create(&task.final_path)?);
+            let n = copy_limited_with_buf(&mut zf, &mut out, &mut copy_buf, &budget, cancel)?;
+            out.flush()?;
+            bytes_out += n;
+            if let Some(ref cb) = progress {
+                cb(ProgressEvent {
+                    current_file: task.decoded_name.clone(),
+                    entries_done: idx + 1,
+                    entries_total: task_count,
+                    bytes_processed: bytes_out,
+                    bytes_total,
+                });
+            }
         }
     }
 
     Ok(OperationSummary {
         format: ArchiveFormat::Zip,
-        entries_processed: total,
+        entries_processed: matched_entries,
         bytes_in: fs::metadata(archive_path)?.len(),
         bytes_out,
         elapsed_ms: start.elapsed().as_millis(),
         output_path: root.display().to_string(),
     })
+}
+
+pub fn extract(
+    archive_path: &Path,
+    dest: &Path,
+    options: &ExtractOptions,
+    progress: Option<ProgressCallback>,
+    cancel: &CancelToken,
+) -> Result<OperationSummary> {
+    extract_selected(archive_path, None, false, dest, options, progress, cancel)
 }
 
 pub fn test_archive(
@@ -341,7 +656,7 @@ pub fn test_archive(
     progress: Option<ProgressCallback>,
     cancel: &CancelToken,
 ) -> Result<TestResult> {
-    let file = BufReader::new(File::open(archive_path)?);
+    let file = BufReader::with_capacity(64 * 1024, File::open(archive_path)?);
     let mut archive = ZipArchive::new(file).map_err(map_zip_error)?;
     let total = archive.len();
     let budget = BudgetTracker::new(u64::MAX);
@@ -384,7 +699,7 @@ pub fn read_entry_bytes(
     max_bytes: usize,
 ) -> Result<Vec<u8>> {
     let norm = normalize_entry_path(entry_path);
-    let file = BufReader::new(File::open(archive_path)?);
+    let file = BufReader::with_capacity(64 * 1024, File::open(archive_path)?);
     let mut archive = ZipArchive::new(file).map_err(map_zip_error)?;
 
     let mut found = None;

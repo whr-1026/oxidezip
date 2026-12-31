@@ -789,3 +789,154 @@ fn add_delete_and_convert_archive_entries() {
     assert!(final_entries.iter().any(|e| e.path == "extra/three.txt"));
     assert!(!final_entries.iter().any(|e| e.path == "two.txt"));
 }
+
+#[test]
+fn parallel_zip_and_oxz_multi_file_and_auto_store() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("mixed");
+    fs::create_dir_all(src.join("code")).unwrap();
+    fs::create_dir_all(src.join("media")).unwrap();
+    for i in 0..24u32 {
+        fs::write(
+            src.join(format!("code/mod_{i}.rs")),
+            format!("pub fn f_{i}() -> u32 {{ {i} }}\n").repeat(200),
+        )
+        .unwrap();
+    }
+    let pseudo_media: Vec<u8> = (0..64_000u32)
+        .map(|i| (i.wrapping_mul(1103515245).wrapping_add(12345) >> 16) as u8)
+        .collect();
+    for name in ["pic_0.jpg", "clip_1.mp4", "icon_2.png", "song_3.mp3"] {
+        fs::write(src.join("media").join(name), &pseudo_media).unwrap();
+    }
+
+    let cancel = CancelToken::new();
+
+    // 1. Auto-store ON (default): media files stored without wasting CPU
+    let zip_auto = tmp.path().join("auto.zip");
+    compress(
+        std::slice::from_ref(&src),
+        &zip_auto,
+        &CompressOptions {
+            format: Some(ArchiveFormat::Zip),
+            auto_store_incompressible: true,
+            threads: 4,
+            ..Default::default()
+        },
+        None,
+        &cancel,
+    )
+    .unwrap();
+    let entries_auto = list(&zip_auto, None).unwrap();
+    let jpg_auto = entries_auto
+        .iter()
+        .find(|e| e.path.ends_with("pic_0.jpg"))
+        .unwrap();
+    let rs_auto = entries_auto
+        .iter()
+        .find(|e| e.path.ends_with("mod_0.rs"))
+        .unwrap();
+    assert_eq!(jpg_auto.method, "Stored");
+    assert_eq!(rs_auto.method, "Deflated");
+
+    let ext_auto = tmp.path().join("ext_auto");
+    extract(
+        &zip_auto,
+        &ext_auto,
+        &ExtractOptions::default(),
+        None,
+        &cancel,
+    )
+    .unwrap();
+    assert_dir_equal(&src, &ext_auto.join("mixed"));
+
+    // 2. Auto-store OFF: media files compressed with Deflated
+    let zip_force = tmp.path().join("force.zip");
+    compress(
+        std::slice::from_ref(&src),
+        &zip_force,
+        &CompressOptions {
+            format: Some(ArchiveFormat::Zip),
+            auto_store_incompressible: false,
+            threads: 4,
+            ..Default::default()
+        },
+        None,
+        &cancel,
+    )
+    .unwrap();
+    let entries_force = list(&zip_force, None).unwrap();
+    let jpg_force = entries_force
+        .iter()
+        .find(|e| e.path.ends_with("pic_0.jpg"))
+        .unwrap();
+    assert_eq!(jpg_force.method, "Deflated");
+
+    // 3. OXZ cross-file parallel batching roundtrip & test
+    let oxz_mixed = tmp.path().join("mixed.oxz");
+    compress(
+        std::slice::from_ref(&src),
+        &oxz_mixed,
+        &CompressOptions {
+            format: Some(ArchiveFormat::Oxz),
+            auto_store_incompressible: true,
+            threads: 4,
+            ..Default::default()
+        },
+        None,
+        &cancel,
+    )
+    .unwrap();
+    assert!(test_archive(&oxz_mixed, None, None, &cancel).unwrap().ok);
+    let ext_oxz = tmp.path().join("ext_oxz");
+    extract(
+        &oxz_mixed,
+        &ext_oxz,
+        &ExtractOptions::default(),
+        None,
+        &cancel,
+    )
+    .unwrap();
+    assert_dir_equal(&src, &ext_oxz.join("mixed"));
+}
+
+#[test]
+fn overwrite_readonly_file_succeeds() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("doc.txt");
+    fs::write(&src, "new updated content").unwrap();
+    let arc = tmp.path().join("ro.zip");
+    let cancel = CancelToken::new();
+    compress(
+        std::slice::from_ref(&src),
+        &arc,
+        &CompressOptions::default(),
+        None,
+        &cancel,
+    )
+    .unwrap();
+
+    let dest = tmp.path().join("out");
+    fs::create_dir_all(&dest).unwrap();
+    let existing = dest.join("doc.txt");
+    fs::write(&existing, "old readonly content").unwrap();
+    let mut perms = fs::metadata(&existing).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&existing, perms).unwrap();
+
+    extract(
+        &arc,
+        &dest,
+        &ExtractOptions {
+            overwrite: oxidezip_core::OverwritePolicy::Overwrite,
+            ..Default::default()
+        },
+        None,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(&existing).unwrap(),
+        "new updated content"
+    );
+}

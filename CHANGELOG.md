@@ -2,6 +2,26 @@
 
 All notable changes to OxideZip are documented in this file.
 
+## [0.4.0] - 2026-12-31
+
+### Performance & Competitive Advantages
+- **Multi-core parallel ZIP compression & extraction** (`ZipFileBuilder` + `PreparedZipFile` bounded batching for unencrypted ZIP; `par_chunks` bounded worker pool with up to 8 threads for parallel ZIP extraction).
+- **SIMD `zlib-rs` backend** for `flate2` and `zip` (`opt-level = 2` on `zlib-rs` while keeping global `opt-level = "z"` so `oxidezip-gui.exe` stays strictly `< 5 MB` at **`4.65 MiB / 4,878,848 B`**).
+- **High-Speed Archiving (Auto-Store incompressible extensions)**: automatically stores known media/archive formats (`.jpg/.png/.mp4/.webp/.zip/.7z/.rar/.gz/.zst/...`), enabled by default in Core, CLI (`--no-auto-store` to opt out), and GUI Compress dialog.
+- **Cross-file parallel chunk batching for `.oxz`** + `BufWriter` + non-overlapping `extend_from_within` match copy acceleration + O(1) `list()` (skips whole-archive hash scan while keeping per-chunk BLAKE3 verification on extract and full-archive check on `test_archive`).
+- **Cached canonical root check & reusable 64 KiB `copy_limited_with_buf` buffer** eliminating redundant NTFS syscalls and per-file allocations across ZIP, OXZ, 7Z, and TAR.
+- **Measured speedup on 32-core Windows 11 PC**:
+  - Mixed 36.78 MiB corpus: `.zip Deflate L6` compress **390.3 ms → 92.5 ms (4.2× faster than v0.3.0, 3.29× faster than Bandizip 7.42)**; `.zip Zstd L3` compress **77.1 ms (477.3 MB/s, 3.95× faster than Bandizip 7.42)**.
+  - Pure text/source 25.07 MiB corpus (zero auto-store): `.zip Deflate L6` compress **54.1 ms (463.5 MB/s, 3.74× faster than Bandizip 7.42)**, extract **242.1 ms** (faster than Bandizip 7.42's 247.8 ms).
+
+### Functional Completeness & Usability
+- **Single-pass streaming selective extraction** (`extract_entries` & `extract_single_entry` rewritten to stream directly through each format handler, removing the O(N×M) reopen loop and 512 MiB RAM limit).
+- **1-click headless Explorer actions** (`oxidezip-gui.exe --smart-extract`, `--quick-zip`, `--quick-oxz`, plus `--no-reveal` for testing) registered via `scripts/install-context-menu.ps1` (`OxideZipSmartExtract` on 16 archive extensions, `OxideZipQuickZip` on files & directories).
+- **Batch multi-archive drop**: dropping multiple archives onto OxideZip triggers automatic batch smart-extraction.
+- **Safe "用默认程序打开"**: extracts non-executable files to a tracked temp dir (blocks `.exe/.bat/.cmd/.ps1/.js/.msi/...`) and cleans up temp directories on archive switch / exit (`Drop`).
+- **Read-only overwrite fix**: `OverwritePolicy::Overwrite` clears read-only attributes on existing destination files cleanly.
+- **Keyboard polish**: added `Enter` (open folder / preview file) and `Escape` (close active modal / clear filter).
+
 ## [0.3.0] - 2026-12-31
 
 ### Added & Redesigned

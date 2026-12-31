@@ -797,10 +797,15 @@ pub fn decompress_block(input: &[u8], expected_len: usize) -> Result<Vec<u8>> {
                         ));
                     }
 
-                    // Byte-by-byte copy handles overlapping matches (e.g. RLE dist == 1) accurately.
-                    for _ in 0..match_len {
-                        let b = out[out.len() - match_dist];
-                        out.push(b);
+                    if match_dist >= match_len {
+                        let start = out.len() - match_dist;
+                        out.extend_from_within(start..start + match_len);
+                    } else {
+                        // Byte-by-byte copy handles overlapping matches (e.g. RLE dist == 1) accurately.
+                        for _ in 0..match_len {
+                            let b = out[out.len() - match_dist];
+                            out.push(b);
+                        }
                     }
                 }
             }

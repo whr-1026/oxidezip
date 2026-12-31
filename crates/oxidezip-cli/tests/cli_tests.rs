@@ -156,4 +156,30 @@ fn cli_full_workflow_and_json_output() {
     assert!(cvt_entries.iter().any(|e| e["path"] == "alpha.txt"));
     assert!(cvt_entries.iter().any(|e| e["path"] == "gamma.txt"));
     assert!(!cvt_entries.iter().any(|e| e["path"] == "beta.txt"));
+
+    // 10. --no-auto-store flag accepted on compress
+    let jpg = tmp.path().join("img.jpg");
+    fs::write(&jpg, vec![0x42u8; 4096]).unwrap();
+    let force_zip = tmp.path().join("no_autostore.zip");
+    let ns_out = bin()
+        .args([
+            "c",
+            force_zip.to_str().unwrap(),
+            jpg.to_str().unwrap(),
+            "--no-auto-store",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        ns_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ns_out.stderr)
+    );
+    let ns_list = bin()
+        .args(["l", force_zip.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    let ns_entries: Vec<serde_json::Value> = serde_json::from_slice(&ns_list.stdout).unwrap();
+    assert_eq!(ns_entries[0]["method"], "Deflated");
 }

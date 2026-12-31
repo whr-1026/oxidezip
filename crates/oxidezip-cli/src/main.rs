@@ -91,6 +91,9 @@ enum Commands {
         /// Do not include the root directory name itself when archiving a folder
         #[arg(long)]
         no_root_dir: bool,
+        /// Disable automatic Stored mode for incompressible media/archive extensions
+        #[arg(long)]
+        no_auto_store: bool,
         /// Split output archive into volumes of N MiB (.001, .002, ...)
         #[arg(long)]
         split_mb: Option<u64>,
@@ -297,6 +300,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             exclude,
             zip_method,
             no_root_dir,
+            no_auto_store,
             split_mb,
             json,
         } => {
@@ -317,6 +321,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 follow_symlinks: false,
                 zip_method: zip_method.into(),
                 volume_size: split_mb.map(|mb| mb.saturating_mul(1024 * 1024)),
+                auto_store_incompressible: !no_auto_store,
             };
             let (pb, cb) = make_progress(!json);
             let summary = compress(&inputs, &output, &opts, cb, &cancel)?;

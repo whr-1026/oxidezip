@@ -2,7 +2,7 @@
 //!
 //! Layout:
 //! - Header (16 bytes): `b"OXZ\0"` | version `u16` (1) | flags `u16` (0) | chunk_size `u32` | entry_count `u32`
-//! - Chunk table records (concatenated compressed chunks with 40-byte chunk headers)
+//! - Chunk table records (concatenated compressed chunks)
 //! - Entry index table (serialized at end for streaming creation + O(1) random access preview)
 //! - Trailer (44 bytes): index_offset `u64` | `b"OXZE"` | blake3_of_body `[u8; 32]`
 
@@ -10,19 +10,21 @@ use crate::codec::lzss_huffman::{compress_block, decompress_block};
 use crate::error::{OxideError, Result};
 use crate::format::ArchiveFormat;
 use crate::options::{
-    effective_threads, ArchiveEntry, CancelToken, CompressOptions, ExtractOptions,
-    OperationSummary, ProgressCallback, ProgressEvent, TestResult,
+    effective_threads, is_incompressible_extension, ArchiveEntry, CancelToken, CompressOptions,
+    ExtractOptions, OperationSummary, ProgressCallback, ProgressEvent, TestResult,
 };
 use crate::security::{
-    resolve_overwrite_path, resolve_safe_destination, sanitize_archive_path,
-    strip_leading_components, BudgetTracker,
+    normalize_entry_path, resolve_overwrite_path, resolve_safe_destination_with_canon,
+    sanitize_archive_path, strip_leading_components, BudgetTracker,
 };
 use crate::smart_extract::determine_extract_root;
 use crate::walk::collect_inputs;
 use rayon::prelude::*;
+use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 const MAGIC: &[u8; 4] = b"OXZ\0";
@@ -78,7 +80,7 @@ fn read_i64(r: &mut impl Read) -> Result<i64> {
     Ok(i64::from_le_bytes(b))
 }
 
-fn read_index(path: &Path) -> Result<(File, OxzIndex)> {
+fn read_index(path: &Path, verify_whole_archive: bool) -> Result<(File, OxzIndex)> {
     let mut file = File::open(path)?;
     let file_len = file.metadata()?.len();
     if file_len < HEADER_LEN + TRAILER_LEN {
@@ -122,22 +124,24 @@ fn read_index(path: &Path) -> Result<(File, OxzIndex)> {
         ));
     }
 
-    // Verify whole-archive BLAKE3 hash (header + chunks + index).
-    file.seek(SeekFrom::Start(0))?;
-    let body_len = file_len - TRAILER_LEN;
-    let mut hasher = blake3::Hasher::new();
-    let mut remaining = body_len;
-    let mut buf = vec![0u8; 64 * 1024];
-    while remaining > 0 {
-        let to_read = remaining.min(buf.len() as u64) as usize;
-        file.read_exact(&mut buf[..to_read])?;
-        hasher.update(&buf[..to_read]);
-        remaining -= to_read as u64;
-    }
-    if hasher.finalize().as_bytes() != &expected_digest {
-        return Err(OxideError::CorruptedArchive(
-            "OXZ archive integrity hash mismatch".to_string(),
-        ));
+    if verify_whole_archive {
+        // Verify whole-archive BLAKE3 hash (header + chunks + index).
+        file.seek(SeekFrom::Start(0))?;
+        let body_len = file_len - TRAILER_LEN;
+        let mut hasher = blake3::Hasher::new();
+        let mut remaining = body_len;
+        let mut buf = vec![0u8; 128 * 1024];
+        while remaining > 0 {
+            let to_read = remaining.min(buf.len() as u64) as usize;
+            file.read_exact(&mut buf[..to_read])?;
+            hasher.update(&buf[..to_read]);
+            remaining -= to_read as u64;
+        }
+        if hasher.finalize().as_bytes() != &expected_digest {
+            return Err(OxideError::CorruptedArchive(
+                "OXZ archive integrity hash mismatch".to_string(),
+            ));
+        }
     }
 
     // Parse index table.
@@ -208,6 +212,70 @@ fn read_index(path: &Path) -> Result<(File, OxzIndex)> {
     Ok((file, OxzIndex { entries, chunks }))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn flush_oxz_batch(
+    pool: &rayon::ThreadPool,
+    pending: &mut Vec<(usize, bool, Vec<u8>)>,
+    level: u8,
+    write_hashed: &mut impl FnMut(&[u8]) -> Result<()>,
+    cursor: &mut u64,
+    all_chunks: &mut Vec<ChunkMeta>,
+    oxz_entries: &mut [OxzEntry],
+    bytes_processed: &mut u64,
+    bytes_total: u64,
+    entries_total: usize,
+    progress: Option<&ProgressCallback>,
+) -> Result<()> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let batch = std::mem::take(pending);
+    let packed_batch: Vec<(usize, u32, [u8; 32], Vec<u8>)> = pool.install(|| {
+        batch
+            .par_iter()
+            .map(|(entry_idx, force_store, raw)| {
+                let hash = *blake3::hash(raw).as_bytes();
+                let eff_level = if *force_store { 0 } else { level };
+                let packed = compress_block(raw, eff_level);
+                (*entry_idx, raw.len() as u32, hash, packed)
+            })
+            .collect()
+    });
+
+    let mut last_entry_idx = 0usize;
+    for (entry_idx, raw_len, hash, packed) in packed_batch {
+        let packed_len = packed.len() as u32;
+        write_hashed(&packed)?;
+        let chunk_idx = all_chunks.len() as u32;
+        all_chunks.push(ChunkMeta {
+            offset: *cursor,
+            raw_len,
+            packed_len,
+            hash,
+        });
+        let e = &mut oxz_entries[entry_idx];
+        if e.chunk_count == 0 {
+            e.chunk_start = chunk_idx;
+        }
+        e.chunk_count += 1;
+        e.compressed_size = e.compressed_size.saturating_add(packed_len as u64);
+        *cursor += packed_len as u64;
+        *bytes_processed = bytes_processed.saturating_add(raw_len as u64);
+        last_entry_idx = entry_idx;
+    }
+
+    if let Some(cb) = progress {
+        cb(ProgressEvent {
+            current_file: oxz_entries[last_entry_idx].path.clone(),
+            entries_done: last_entry_idx + 1,
+            entries_total,
+            bytes_processed: *bytes_processed,
+            bytes_total,
+        });
+    }
+    Ok(())
+}
+
 pub fn compress(
     inputs: &[PathBuf],
     output: &Path,
@@ -237,7 +305,7 @@ pub fn compress(
         }
     }
 
-    let mut out = File::create(output)?;
+    let mut out = BufWriter::with_capacity(256 * 1024, File::create(output)?);
     let mut hasher = blake3::Hasher::new();
 
     let mut write_hashed = |data: &[u8]| -> Result<()> {
@@ -257,90 +325,79 @@ pub fn compress(
 
     let mut cursor: u64 = HEADER_LEN;
     let mut all_chunks: Vec<ChunkMeta> = Vec::new();
-    let mut oxz_entries: Vec<OxzEntry> = Vec::with_capacity(entries.len());
-    let mut bytes_processed: u64 = 0;
-
-    for (idx, entry) in entries.iter().enumerate() {
-        cancel.check()?;
-        let chunk_start = all_chunks.len() as u32;
-        let mut entry_packed: u64 = 0;
-        let mut entry_chunks: u32 = 0;
-
-        if !entry.is_dir && entry.size > 0 {
-            let mut f = File::open(&entry.disk_path)?;
-            // Read in batches of up to `threads * 2` chunks to bound memory while saturating all cores.
-            let batch_limit = (threads * 2).max(2);
-            loop {
-                cancel.check()?;
-                let mut raw_batch: Vec<Vec<u8>> = Vec::with_capacity(batch_limit);
-                for _ in 0..batch_limit {
-                    let mut buf = vec![0u8; CHUNK_SIZE];
-                    let mut filled = 0usize;
-                    while filled < CHUNK_SIZE {
-                        let n = f.read(&mut buf[filled..])?;
-                        if n == 0 {
-                            break;
-                        }
-                        filled += n;
-                    }
-                    if filled == 0 {
-                        break;
-                    }
-                    buf.truncate(filled);
-                    raw_batch.push(buf);
-                }
-                if raw_batch.is_empty() {
-                    break;
-                }
-
-                let packed_batch: Vec<(u32, [u8; 32], Vec<u8>)> = pool.install(|| {
-                    raw_batch
-                        .par_iter()
-                        .map(|raw| {
-                            let hash = *blake3::hash(raw).as_bytes();
-                            let packed = compress_block(raw, level);
-                            (raw.len() as u32, hash, packed)
-                        })
-                        .collect()
-                });
-
-                for (raw_len, hash, packed) in packed_batch {
-                    let packed_len = packed.len() as u32;
-                    write_hashed(&packed)?;
-                    all_chunks.push(ChunkMeta {
-                        offset: cursor,
-                        raw_len,
-                        packed_len,
-                        hash,
-                    });
-                    cursor += packed_len as u64;
-                    entry_packed += packed_len as u64;
-                    entry_chunks += 1;
-                    bytes_processed += raw_len as u64;
-                }
-            }
-        }
-
-        oxz_entries.push(OxzEntry {
+    let mut oxz_entries: Vec<OxzEntry> = entries
+        .iter()
+        .map(|entry| OxzEntry {
             path: entry.archive_path.clone(),
             is_dir: entry.is_dir,
             size: entry.size,
-            compressed_size: entry_packed,
+            compressed_size: 0,
             modified: entry.modified,
-            chunk_start,
-            chunk_count: entry_chunks,
-        });
+            chunk_start: 0,
+            chunk_count: 0,
+        })
+        .collect();
+    let mut bytes_processed: u64 = 0;
 
-        if let Some(ref cb) = progress {
-            cb(ProgressEvent {
-                current_file: entry.archive_path.clone(),
-                entries_done: idx + 1,
-                entries_total: entries.len(),
-                bytes_processed,
-                bytes_total,
-            });
+    // Cross-file parallel chunk batching keeps all CPU cores busy even for folders of many small files.
+    let batch_limit = (threads * 2).max(4);
+    let mut pending: Vec<(usize, bool, Vec<u8>)> = Vec::with_capacity(batch_limit);
+
+    for (idx, entry) in entries.iter().enumerate() {
+        cancel.check()?;
+        if entry.is_dir || entry.size == 0 {
+            continue;
+        }
+        let force_store =
+            options.auto_store_incompressible && is_incompressible_extension(&entry.archive_path);
+        let mut f = File::open(&entry.disk_path)?;
+        loop {
+            cancel.check()?;
+            let mut buf = vec![0u8; CHUNK_SIZE];
+            let mut filled = 0usize;
+            while filled < CHUNK_SIZE {
+                let n = f.read(&mut buf[filled..])?;
+                if n == 0 {
+                    break;
+                }
+                filled += n;
+            }
+            if filled == 0 {
+                break;
+            }
+            buf.truncate(filled);
+            pending.push((idx, force_store, buf));
+            if pending.len() >= batch_limit {
+                flush_oxz_batch(
+                    &pool,
+                    &mut pending,
+                    level,
+                    &mut write_hashed,
+                    &mut cursor,
+                    &mut all_chunks,
+                    &mut oxz_entries,
+                    &mut bytes_processed,
+                    bytes_total,
+                    entries.len(),
+                    progress.as_ref(),
+                )?;
+            }
         }
     }
+
+    flush_oxz_batch(
+        &pool,
+        &mut pending,
+        level,
+        &mut write_hashed,
+        &mut cursor,
+        &mut all_chunks,
+        &mut oxz_entries,
+        &mut bytes_processed,
+        bytes_total,
+        entries.len(),
+        progress.as_ref(),
+    )?;
 
     // Write index table.
     let index_offset = cursor;
@@ -394,7 +451,7 @@ pub fn compress(
 }
 
 pub fn list(path: &Path) -> Result<Vec<ArchiveEntry>> {
-    let (_, index) = read_index(path)?;
+    let (_, index) = read_index(path, false)?;
     Ok(index
         .entries
         .into_iter()
@@ -417,6 +474,7 @@ fn read_and_decompress_chunks(
     count: u32,
     budget: &BudgetTracker,
     cancel: &CancelToken,
+    parallel: bool,
 ) -> Result<Vec<Vec<u8>>> {
     let s = start as usize;
     let e = s + count as usize;
@@ -430,20 +488,229 @@ fn read_and_decompress_chunks(
         raw_packed.push((meta.raw_len as usize, meta.hash, buf));
     }
 
-    let decoded: Result<Vec<Vec<u8>>> = raw_packed
-        .par_iter()
-        .map(|(raw_len, expected_hash, packed)| {
+    if parallel && raw_packed.len() > 1 {
+        raw_packed
+            .par_iter()
+            .map(|(raw_len, expected_hash, packed)| {
+                cancel.check()?;
+                let data = decompress_block(packed, *raw_len)?;
+                if blake3::hash(&data).as_bytes() != expected_hash {
+                    return Err(OxideError::CorruptedArchive(
+                        "OXZ chunk BLAKE3 checksum mismatch".to_string(),
+                    ));
+                }
+                Ok(data)
+            })
+            .collect()
+    } else {
+        let mut out = Vec::with_capacity(raw_packed.len());
+        for (raw_len, expected_hash, packed) in raw_packed {
             cancel.check()?;
-            let data = decompress_block(packed, *raw_len)?;
-            if blake3::hash(&data).as_bytes() != expected_hash {
+            let data = decompress_block(&packed, raw_len)?;
+            if blake3::hash(&data).as_bytes() != &expected_hash {
                 return Err(OxideError::CorruptedArchive(
                     "OXZ chunk BLAKE3 checksum mismatch".to_string(),
                 ));
             }
-            Ok(data)
-        })
-        .collect();
-    decoded
+            out.push(data);
+        }
+        Ok(out)
+    }
+}
+
+fn matches_any_target(entry_path: &str, targets: &[String]) -> bool {
+    let norm = normalize_entry_path(entry_path);
+    targets.iter().any(|raw| {
+        let t = normalize_entry_path(raw);
+        !t.is_empty() && (norm == t || norm.starts_with(&format!("{t}/")))
+    })
+}
+
+struct OxzFileTask {
+    entry_idx: usize,
+    final_path: PathBuf,
+}
+
+pub fn extract_selected(
+    archive: &Path,
+    selected: Option<&[String]>,
+    flatten: bool,
+    dest: &Path,
+    options: &ExtractOptions,
+    progress: Option<ProgressCallback>,
+    cancel: &CancelToken,
+) -> Result<OperationSummary> {
+    let start = Instant::now();
+    let (mut file, index) = read_index(archive, false)?;
+    if index.entries.len() > options.max_entries {
+        return Err(OxideError::TooManyEntries {
+            limit: options.max_entries,
+        });
+    }
+
+    let entry_paths: Vec<String> = index.entries.iter().map(|e| e.path.clone()).collect();
+    let root = if selected.is_none() && options.smart_extract {
+        determine_extract_root(dest, archive, &entry_paths, true)
+    } else {
+        dest.to_path_buf()
+    };
+    fs::create_dir_all(&root)?;
+    let canon_root = fs::canonicalize(&root)?;
+
+    let mut dirs_to_create: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut file_tasks: Vec<OxzFileTask> = Vec::new();
+    let mut matched_entries = 0usize;
+    let mut bytes_total = 0u64;
+
+    for (idx, entry) in index.entries.iter().enumerate() {
+        cancel.check()?;
+        if selected.is_some_and(|s| !matches_any_target(&entry.path, s)) {
+            continue;
+        }
+        matched_entries += 1;
+        let rel = sanitize_archive_path(&entry.path)?;
+        let Some(rel) = (if selected.is_some() {
+            Some(rel)
+        } else {
+            strip_leading_components(&rel, options.strip_components)
+        }) else {
+            continue;
+        };
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+
+        if entry.is_dir {
+            if !flatten {
+                let target = resolve_safe_destination_with_canon(&root, &canon_root, &rel)?;
+                dirs_to_create.insert(target);
+            }
+            continue;
+        }
+
+        bytes_total = bytes_total.saturating_add(entry.size);
+        let target = if flatten {
+            let Some(fname) = rel.file_name() else {
+                continue;
+            };
+            resolve_safe_destination_with_canon(&root, &canon_root, Path::new(fname))?
+        } else {
+            resolve_safe_destination_with_canon(&root, &canon_root, &rel)?
+        };
+        if let Some(parent) = target.parent() {
+            dirs_to_create.insert(parent.to_path_buf());
+        }
+        let Some(final_path) = resolve_overwrite_path(&target, options.overwrite)? else {
+            continue;
+        };
+        file_tasks.push(OxzFileTask {
+            entry_idx: idx,
+            final_path,
+        });
+    }
+
+    if let Some(sel) = selected {
+        if matched_entries == 0 {
+            return Err(OxideError::EntryNotFound(sel.join(", ")));
+        }
+    }
+
+    for dir in dirs_to_create {
+        fs::create_dir_all(dir)?;
+    }
+
+    let budget = BudgetTracker::new(options.max_total_size);
+    let task_count = file_tasks.len();
+    let mut bytes_out: u64 = 0;
+
+    if task_count >= 2 && effective_threads(0) > 1 {
+        let done_counter = AtomicUsize::new(0);
+        let bytes_counter = AtomicU64::new(0);
+        let workers = effective_threads(0)
+            .min(8)
+            .min(task_count.div_ceil(4))
+            .max(1);
+        let chunk_size = task_count.div_ceil(workers);
+
+        file_tasks
+            .par_chunks(chunk_size)
+            .try_for_each(|chunk| -> Result<()> {
+                let mut local_file = File::open(archive)?;
+                for task in chunk {
+                    cancel.check()?;
+                    let entry = &index.entries[task.entry_idx];
+                    let chunks = read_and_decompress_chunks(
+                        &mut local_file,
+                        &index.chunks,
+                        entry.chunk_start,
+                        entry.chunk_count,
+                        &budget,
+                        cancel,
+                        false,
+                    )?;
+                    let mut out =
+                        BufWriter::with_capacity(64 * 1024, File::create(&task.final_path)?);
+                    let mut written = 0u64;
+                    for c in chunks {
+                        out.write_all(&c)?;
+                        written += c.len() as u64;
+                    }
+                    out.flush()?;
+                    let done = done_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                    let total_written =
+                        bytes_counter.fetch_add(written, Ordering::Relaxed) + written;
+                    if let Some(ref cb) = progress {
+                        cb(ProgressEvent {
+                            current_file: entry.path.clone(),
+                            entries_done: done,
+                            entries_total: task_count,
+                            bytes_processed: total_written,
+                            bytes_total,
+                        });
+                    }
+                }
+                Ok(())
+            })?;
+        bytes_out = bytes_counter.load(Ordering::Relaxed);
+    } else {
+        for (idx, task) in file_tasks.iter().enumerate() {
+            cancel.check()?;
+            let entry = &index.entries[task.entry_idx];
+            let chunks = read_and_decompress_chunks(
+                &mut file,
+                &index.chunks,
+                entry.chunk_start,
+                entry.chunk_count,
+                &budget,
+                cancel,
+                true,
+            )?;
+            let mut out = BufWriter::with_capacity(64 * 1024, File::create(&task.final_path)?);
+            for chunk in chunks {
+                out.write_all(&chunk)?;
+                bytes_out += chunk.len() as u64;
+            }
+            out.flush()?;
+            if let Some(ref cb) = progress {
+                cb(ProgressEvent {
+                    current_file: entry.path.clone(),
+                    entries_done: idx + 1,
+                    entries_total: task_count,
+                    bytes_processed: bytes_out,
+                    bytes_total,
+                });
+            }
+        }
+    }
+
+    Ok(OperationSummary {
+        format: ArchiveFormat::Oxz,
+        entries_processed: matched_entries,
+        bytes_in: fs::metadata(archive)?.len(),
+        bytes_out,
+        elapsed_ms: start.elapsed().as_millis(),
+        output_path: root.display().to_string(),
+    })
 }
 
 pub fn extract(
@@ -453,77 +720,7 @@ pub fn extract(
     progress: Option<ProgressCallback>,
     cancel: &CancelToken,
 ) -> Result<OperationSummary> {
-    let start = Instant::now();
-    let (mut file, index) = read_index(archive)?;
-    if index.entries.len() > options.max_entries {
-        return Err(OxideError::TooManyEntries {
-            limit: options.max_entries,
-        });
-    }
-
-    let entry_paths: Vec<String> = index.entries.iter().map(|e| e.path.clone()).collect();
-    let root = determine_extract_root(dest, archive, &entry_paths, options.smart_extract);
-    fs::create_dir_all(&root)?;
-
-    let budget = BudgetTracker::new(options.max_total_size);
-    let bytes_total: u64 = index.entries.iter().map(|e| e.size).sum();
-    let mut bytes_out: u64 = 0;
-
-    for (idx, entry) in index.entries.iter().enumerate() {
-        cancel.check()?;
-        let rel = sanitize_archive_path(&entry.path)?;
-        let Some(rel) = strip_leading_components(&rel, options.strip_components) else {
-            continue;
-        };
-        if rel.as_os_str().is_empty() {
-            continue;
-        }
-        let target = resolve_safe_destination(&root, &rel)?;
-
-        if entry.is_dir {
-            fs::create_dir_all(&target)?;
-        } else {
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let Some(final_path) = resolve_overwrite_path(&target, options.overwrite)? else {
-                continue;
-            };
-            let chunks = read_and_decompress_chunks(
-                &mut file,
-                &index.chunks,
-                entry.chunk_start,
-                entry.chunk_count,
-                &budget,
-                cancel,
-            )?;
-            let mut out = File::create(&final_path)?;
-            for chunk in chunks {
-                out.write_all(&chunk)?;
-                bytes_out += chunk.len() as u64;
-            }
-            out.flush()?;
-        }
-
-        if let Some(ref cb) = progress {
-            cb(ProgressEvent {
-                current_file: entry.path.clone(),
-                entries_done: idx + 1,
-                entries_total: index.entries.len(),
-                bytes_processed: bytes_out,
-                bytes_total,
-            });
-        }
-    }
-
-    Ok(OperationSummary {
-        format: ArchiveFormat::Oxz,
-        entries_processed: index.entries.len(),
-        bytes_in: fs::metadata(archive)?.len(),
-        bytes_out,
-        elapsed_ms: start.elapsed().as_millis(),
-        output_path: root.display().to_string(),
-    })
+    extract_selected(archive, None, false, dest, options, progress, cancel)
 }
 
 pub fn test_archive(
@@ -531,7 +728,7 @@ pub fn test_archive(
     progress: Option<ProgressCallback>,
     cancel: &CancelToken,
 ) -> Result<TestResult> {
-    let (mut file, index) = read_index(archive)?;
+    let (mut file, index) = read_index(archive, true)?;
     let budget = BudgetTracker::new(u64::MAX);
     let bytes_total: u64 = index.entries.iter().map(|e| e.size).sum();
     let mut verified: u64 = 0;
@@ -546,6 +743,7 @@ pub fn test_archive(
                 entry.chunk_count,
                 &budget,
                 cancel,
+                true,
             )?;
             verified += chunks.iter().map(|c| c.len() as u64).sum::<u64>();
         }
@@ -570,12 +768,12 @@ pub fn test_archive(
 
 /// Instant O(1) random-access read of a single entry (up to `max_bytes`).
 pub fn read_entry_bytes(archive: &Path, entry_path: &str, max_bytes: usize) -> Result<Vec<u8>> {
-    let (mut file, index) = read_index(archive)?;
-    let norm = crate::security::normalize_entry_path(entry_path);
+    let (mut file, index) = read_index(archive, false)?;
+    let norm = normalize_entry_path(entry_path);
     let Some(entry) = index
         .entries
         .iter()
-        .find(|e| !e.is_dir && crate::security::normalize_entry_path(&e.path) == norm)
+        .find(|e| !e.is_dir && normalize_entry_path(&e.path) == norm)
     else {
         return Err(OxideError::EntryNotFound(entry_path.to_string()));
     };

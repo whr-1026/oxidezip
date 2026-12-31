@@ -11,8 +11,9 @@ use crate::options::{
     ProgressEvent, TestResult,
 };
 use crate::security::{
-    copy_limited, normalize_entry_path, resolve_overwrite_path, resolve_safe_destination,
-    sanitize_archive_path, strip_leading_components, BudgetTracker,
+    copy_limited, copy_limited_with_buf, normalize_entry_path, resolve_overwrite_path,
+    resolve_safe_destination_with_canon, sanitize_archive_path, strip_leading_components,
+    BudgetTracker,
 };
 use crate::smart_extract::determine_extract_root;
 use crate::walk::collect_inputs;
@@ -134,17 +135,28 @@ pub fn list(format: ArchiveFormat, path: &Path) -> Result<Vec<ArchiveEntry>> {
     Ok(entries)
 }
 
-pub fn extract(
+fn matches_any_target(entry_path: &str, targets: &[String]) -> bool {
+    let norm = normalize_entry_path(entry_path);
+    targets.iter().any(|raw| {
+        let t = normalize_entry_path(raw);
+        !t.is_empty() && (norm == t || norm.starts_with(&format!("{t}/")))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn extract_selected(
     format: ArchiveFormat,
     archive: &Path,
+    selected: Option<&[String]>,
+    flatten: bool,
     dest: &Path,
     options: &ExtractOptions,
     progress: Option<ProgressCallback>,
     cancel: &CancelToken,
 ) -> Result<OperationSummary> {
     let start = Instant::now();
-    // Pre-scan paths when smart_extract is requested.
-    let root = if options.smart_extract {
+    // Pre-scan paths when smart_extract is requested for full extraction.
+    let root = if selected.is_none() && options.smart_extract {
         let listed = list(format, archive)?;
         let paths: Vec<String> = listed.into_iter().map(|e| e.path).collect();
         determine_extract_root(dest, archive, &paths, true)
@@ -152,11 +164,14 @@ pub fn extract(
         dest.to_path_buf()
     };
     fs::create_dir_all(&root)?;
+    let canon_root = fs::canonicalize(&root)?;
 
     let reader = open_tar_reader(format, archive)?;
     let mut ar = tar::Archive::new(reader);
     let budget = BudgetTracker::new(options.max_total_size);
+    let mut copy_buf = vec![0u8; 64 * 1024];
     let mut count = 0usize;
+    let mut matched = 0usize;
     let mut bytes_out = 0u64;
 
     for entry_res in ar.entries()? {
@@ -170,27 +185,45 @@ pub fn extract(
         }
 
         let raw_path = entry.path()?.to_string_lossy().into_owned();
+        if selected.is_some_and(|s| !matches_any_target(&raw_path, s)) {
+            continue;
+        }
+        matched += 1;
         let rel = sanitize_archive_path(&raw_path)?;
-        let Some(rel) = strip_leading_components(&rel, options.strip_components) else {
+        let Some(rel) = (if selected.is_some() {
+            Some(rel)
+        } else {
+            strip_leading_components(&rel, options.strip_components)
+        }) else {
             continue;
         };
         if rel.as_os_str().is_empty() {
             continue;
         }
-        let target = resolve_safe_destination(&root, &rel)?;
         let entry_type = entry.header().entry_type();
 
         if entry_type.is_dir() {
-            fs::create_dir_all(&target)?;
+            if !flatten {
+                let target = resolve_safe_destination_with_canon(&root, &canon_root, &rel)?;
+                fs::create_dir_all(&target)?;
+            }
         } else if entry_type.is_file() {
+            let target = if flatten {
+                let Some(fname) = rel.file_name() else {
+                    continue;
+                };
+                resolve_safe_destination_with_canon(&root, &canon_root, Path::new(fname))?
+            } else {
+                resolve_safe_destination_with_canon(&root, &canon_root, &rel)?
+            };
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
             let Some(final_path) = resolve_overwrite_path(&target, options.overwrite)? else {
                 continue;
             };
-            let mut out = File::create(&final_path)?;
-            let n = copy_limited(&mut entry, &mut out, &budget, cancel)?;
+            let mut out = BufWriter::with_capacity(64 * 1024, File::create(&final_path)?);
+            let n = copy_limited_with_buf(&mut entry, &mut out, &mut copy_buf, &budget, cancel)?;
             out.flush()?;
             bytes_out += n;
         } else {
@@ -209,14 +242,33 @@ pub fn extract(
         }
     }
 
+    if let Some(sel) = selected {
+        if matched == 0 {
+            return Err(OxideError::EntryNotFound(sel.join(", ")));
+        }
+    }
+
     Ok(OperationSummary {
         format,
-        entries_processed: count,
+        entries_processed: matched,
         bytes_in: fs::metadata(archive)?.len(),
         bytes_out,
         elapsed_ms: start.elapsed().as_millis(),
         output_path: root.display().to_string(),
     })
+}
+
+pub fn extract(
+    format: ArchiveFormat,
+    archive: &Path,
+    dest: &Path,
+    options: &ExtractOptions,
+    progress: Option<ProgressCallback>,
+    cancel: &CancelToken,
+) -> Result<OperationSummary> {
+    extract_selected(
+        format, archive, None, false, dest, options, progress, cancel,
+    )
 }
 
 pub fn test_archive(

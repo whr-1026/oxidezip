@@ -22,18 +22,17 @@ pub use format::ArchiveFormat;
 pub use hash::{compute_file_hashes, FileHashes};
 pub use ops::{add_entries, convert_archive, delete_entries, extract_entries};
 pub use options::{
-    effective_threads, format_bytes, format_unix_timestamp, ArchiveEntry, ArchiveInfo, CancelToken,
-    CompressOptions, ExtractOptions, OperationSummary, OverwritePolicy, ProgressCallback,
-    ProgressEvent, TestResult, ZipMethod, DEFAULT_MAX_ENTRIES, DEFAULT_MAX_EXTRACT_SIZE,
+    effective_threads, format_bytes, format_unix_timestamp, is_incompressible_extension,
+    ArchiveEntry, ArchiveInfo, CancelToken, CompressOptions, ExtractOptions, OperationSummary,
+    OverwritePolicy, ProgressCallback, ProgressEvent, TestResult, ZipMethod, DEFAULT_MAX_ENTRIES,
+    DEFAULT_MAX_EXTRACT_SIZE,
 };
-pub use security::{default_extract_dir, fallback_user_dir, strip_verbatim_prefix};
-use security::{
-    normalize_entry_path, resolve_overwrite_path, resolve_safe_destination, sanitize_archive_path,
+pub use security::{
+    default_extract_dir, fallback_user_dir, resolve_safe_destination_with_canon,
+    strip_verbatim_prefix,
 };
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 pub use volume::{
     detect_volume_set, join_volumes, resolve_volume_to_temp, split_file, volume_base_path,
     MIN_VOLUME_SIZE,
@@ -183,48 +182,63 @@ pub fn extract(
     }
 }
 
-/// Extract a single file entry from an archive directly into `dest_dir`.
+/// Extract a single file entry from an archive directly into `dest_dir` (flat, streaming, no RAM cap).
 pub fn extract_single_entry(
     archive: &Path,
     entry_path: &str,
     dest_dir: &Path,
     options: &ExtractOptions,
 ) -> Result<OperationSummary> {
-    let start = Instant::now();
     let format = detect_format(archive)?;
-    let max_bytes = options.max_total_size.min(512 * 1024 * 1024) as usize;
-    let bytes = read_entry_bytes(archive, entry_path, options.password.as_deref(), max_bytes)?;
-
-    let norm = normalize_entry_path(entry_path);
-    let safe_rel = sanitize_archive_path(&norm)?;
-    let file_name = safe_rel
-        .file_name()
-        .ok_or_else(|| OxideError::EntryNotFound(entry_path.to_string()))?;
+    let selected = vec![entry_path.to_string()];
+    let cancel = CancelToken::new();
     fs::create_dir_all(dest_dir)?;
-    let target = resolve_safe_destination(dest_dir, Path::new(file_name))?;
-    let Some(final_path) = resolve_overwrite_path(&target, options.overwrite)? else {
-        return Ok(OperationSummary {
+    match format {
+        ArchiveFormat::Zip => formats::zip_fmt::extract_selected(
+            archive,
+            Some(&selected),
+            true,
+            dest_dir,
+            options,
+            None,
+            &cancel,
+        ),
+        ArchiveFormat::Oxz => formats::oxz::extract_selected(
+            archive,
+            Some(&selected),
+            true,
+            dest_dir,
+            options,
+            None,
+            &cancel,
+        ),
+        ArchiveFormat::SevenZ => formats::sevenz_fmt::extract_selected(
+            archive,
+            Some(&selected),
+            true,
+            dest_dir,
+            options,
+            None,
+            &cancel,
+        ),
+        ArchiveFormat::Tar
+        | ArchiveFormat::TarGz
+        | ArchiveFormat::TarZst
+        | ArchiveFormat::TarXz
+        | ArchiveFormat::TarBz2 => formats::tar_fmt::extract_selected(
             format,
-            entries_processed: 0,
-            bytes_in: bytes.len() as u64,
-            bytes_out: 0,
-            elapsed_ms: start.elapsed().as_millis(),
-            output_path: target.display().to_string(),
-        });
-    };
-
-    let mut out = File::create(&final_path)?;
-    out.write_all(&bytes)?;
-    out.flush()?;
-
-    Ok(OperationSummary {
-        format,
-        entries_processed: 1,
-        bytes_in: bytes.len() as u64,
-        bytes_out: bytes.len() as u64,
-        elapsed_ms: start.elapsed().as_millis(),
-        output_path: final_path.display().to_string(),
-    })
+            archive,
+            Some(&selected),
+            true,
+            dest_dir,
+            options,
+            None,
+            &cancel,
+        ),
+        ArchiveFormat::Gz | ArchiveFormat::Zst | ArchiveFormat::Xz | ArchiveFormat::Bz2 => {
+            formats::single_fmt::extract(format, archive, dest_dir, options, None, &cancel)
+        }
+    }
 }
 
 /// Verify integrity of every entry inside an archive without writing extracted files to disk.

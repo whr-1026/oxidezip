@@ -4,9 +4,9 @@
 use crate::theme::Palette;
 use crate::tree::{build_rows, SortColumn};
 use crate::worker::{
-    start_add_entries, start_compress, start_convert, start_delete_entries, start_extract,
-    start_hash, start_open, start_preview, start_test, JobHandle, PendingPasswordAction,
-    WorkerEvent,
+    start_add_entries, start_batch_extract, start_compress, start_convert, start_delete_entries,
+    start_extract, start_hash, start_open, start_open_with_system, start_preview, start_test,
+    JobHandle, PendingPasswordAction, WorkerEvent,
 };
 use egui::{
     Align, Align2, Button, CentralPanel, Color32, ComboBox, CornerRadius, Frame, Key, Layout,
@@ -37,6 +37,7 @@ pub struct OxideZipApp {
     display_archive: Option<PathBuf>,
     backing_archive: Option<PathBuf>,
     is_temp_joined: bool,
+    temp_dirs: Vec<PathBuf>,
     current_info: Option<ArchiveInfo>,
     current_password: Option<String>,
     entries: Vec<ArchiveEntry>,
@@ -64,6 +65,7 @@ pub struct OxideZipApp {
     comp_show_pw: bool,
     comp_excludes: String,
     comp_verify: bool,
+    comp_auto_store: bool,
 
     // Extract dialog
     ext_open: bool,
@@ -101,8 +103,27 @@ pub struct OxideZipApp {
     pw_pending: Option<PendingPasswordAction>,
 }
 
+impl Drop for OxideZipApp {
+    fn drop(&mut self) {
+        if self.is_temp_joined {
+            if let Some(ref b) = self.backing_archive {
+                if let Some(dir) = b.parent() {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }
+        }
+        for dir in self.temp_dirs.drain(..) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
 impl OxideZipApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, startup_paths: Vec<PathBuf>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        startup_paths: Vec<PathBuf>,
+        startup_notice: Option<String>,
+    ) -> Self {
         let palette = Palette::light();
         palette.apply(&cc.egui_ctx);
 
@@ -112,6 +133,7 @@ impl OxideZipApp {
             display_archive: None,
             backing_archive: None,
             is_temp_joined: false,
+            temp_dirs: Vec::new(),
             current_info: None,
             current_password: None,
             entries: Vec::new(),
@@ -121,8 +143,8 @@ impl OxideZipApp {
             sort_asc: true,
             selected: BTreeSet::new(),
             job: None,
-            status_msg: "就绪".to_string(),
-            status_is_error: false,
+            status_msg: startup_notice.clone().unwrap_or_else(|| "就绪".to_string()),
+            status_is_error: startup_notice.is_some(),
             comp_open: false,
             comp_inputs: Vec::new(),
             comp_output: String::new(),
@@ -135,6 +157,7 @@ impl OxideZipApp {
             comp_show_pw: false,
             comp_excludes: String::new(),
             comp_verify: false,
+            comp_auto_store: true,
             ext_open: false,
             ext_dest: fallback_user_dir().display().to_string(),
             ext_only_selected: false,
@@ -382,6 +405,13 @@ impl OxideZipApp {
                 password,
                 is_temp_joined,
             } => {
+                if self.is_temp_joined && self.backing_archive.as_ref() != Some(&backing_path) {
+                    if let Some(old) = self.backing_archive.take() {
+                        if let Some(dir) = old.parent() {
+                            let _ = std::fs::remove_dir_all(dir);
+                        }
+                    }
+                }
                 self.recent.retain(|p| p != &display_path);
                 self.recent.insert(0, display_path.clone());
                 self.recent.truncate(8);
@@ -462,6 +492,30 @@ impl OxideZipApp {
                 if open_folder {
                     reveal_folder(Path::new(&summary.output_path));
                 }
+            }
+            WorkerEvent::BatchExtracted {
+                count,
+                total_entries,
+                total_bytes,
+                elapsed_ms,
+                last_dir,
+                open_folder,
+            } => {
+                self.set_status(
+                    format!(
+                        "✓ 批量解压完成：{count} 个压缩包 · {total_entries} 项 · {}（{elapsed_ms} ms）",
+                        format_bytes(total_bytes)
+                    ),
+                    false,
+                );
+                if open_folder && last_dir.exists() {
+                    reveal_folder(&last_dir);
+                }
+            }
+            WorkerEvent::OpenWithSystemReady { path, temp_dir } => {
+                self.temp_dirs.push(temp_dir);
+                self.set_status(format!("已调用系统默认程序打开: {}", path.display()), false);
+                reveal_folder(&path);
             }
             WorkerEvent::Modified { message, .. } => {
                 self.set_status(message, false);
@@ -554,6 +608,14 @@ impl OxideZipApp {
         }
         if dropped.len() == 1 && is_openable_archive(&dropped[0]) {
             self.open_archive(ctx, dropped[0].clone(), None);
+        } else if dropped.len() > 1 && dropped.iter().all(|p| is_openable_archive(p)) {
+            let count = dropped.len();
+            self.set_status(format!("正在批量智能解压 {count} 个压缩包..."), false);
+            self.job = Some(start_batch_extract(
+                ctx.clone(),
+                dropped,
+                self.ext_open_folder,
+            ));
         } else if self.can_modify_archive() && !self.comp_open {
             // Dropping non-archive files onto an open archive appends them immediately.
             if let Some(arc) = self.backing_archive.clone() {
@@ -575,6 +637,27 @@ impl OxideZipApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            if self.pw_open {
+                self.pw_open = false;
+                self.pw_pending = None;
+            } else if self.del_open {
+                self.del_open = false;
+            } else if self.view_open {
+                self.view_open = false;
+            } else if self.info_open {
+                self.info_open = false;
+            } else if self.cvt_open {
+                self.cvt_open = false;
+            } else if self.ext_open {
+                self.ext_open = false;
+            } else if self.comp_open {
+                self.comp_open = false;
+            } else if !self.filter.is_empty() {
+                self.filter.clear();
+            }
+            return;
+        }
         if self.comp_open || self.ext_open || self.cvt_open || self.pw_open || self.del_open {
             return;
         }
@@ -629,6 +712,29 @@ impl OxideZipApp {
                 && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete))
             {
                 self.del_open = true;
+            }
+            if !typing
+                && self.selected.len() == 1
+                && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+            {
+                if let Some(target) = self.selected.iter().next().cloned() {
+                    let rows = build_rows(
+                        &self.entries,
+                        &self.current_dir,
+                        &self.filter,
+                        self.sort_col,
+                        self.sort_asc,
+                    );
+                    if let Some(row) = rows.iter().find(|r| r.full_path == target) {
+                        if row.is_dir {
+                            self.current_dir = target;
+                            self.filter.clear();
+                            self.selected.clear();
+                        } else {
+                            self.trigger_preview(ctx, target);
+                        }
+                    }
+                }
             }
         }
     }
@@ -918,7 +1024,7 @@ impl OxideZipApp {
                     );
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new("Ctrl+O 打开 · Ctrl+N 新建 · 支持 ZIP / 7Z / OXZ / TAR.* / GZ / ZST / XZ / BZ2 / .001 分卷")
+                        RichText::new("Ctrl+O 打开 · Ctrl+N 新建 · 拖入多个压缩包自动批量智能解压 · F3 快速查看")
                             .size(11.5)
                             .color(p.text_muted),
                     );
@@ -960,6 +1066,7 @@ impl OxideZipApp {
             !rows.is_empty() && rows.iter().all(|r| self.selected.contains(&r.full_path));
         let mut next_dir: Option<String> = None;
         let mut preview_req: Option<String> = None;
+        let mut open_sys_req: Option<String> = None;
         let mut open_ext_sel = false;
         let mut append_req = false;
         let mut del_req = false;
@@ -1205,9 +1312,15 @@ impl OxideZipApp {
                                         next_dir = Some(row.full_path.clone());
                                         ui.close();
                                     }
-                                } else if ui.button("查看文件内容 (F3)").clicked() {
-                                    preview_req = Some(row.full_path.clone());
-                                    ui.close();
+                                } else {
+                                    if ui.button("查看文件内容 (F3)").clicked() {
+                                        preview_req = Some(row.full_path.clone());
+                                        ui.close();
+                                    }
+                                    if ui.button("用默认程序打开").clicked() {
+                                        open_sys_req = Some(row.full_path.clone());
+                                        ui.close();
+                                    }
                                 }
                                 if ui.button("解压选中项...").clicked() {
                                     open_ext_sel = true;
@@ -1239,6 +1352,16 @@ impl OxideZipApp {
         }
         if let Some(ep) = preview_req {
             self.trigger_preview(ctx, ep);
+        }
+        if let Some(ep) = open_sys_req {
+            if let Some(arc) = self.backing_archive.clone() {
+                self.job = Some(start_open_with_system(
+                    ctx.clone(),
+                    arc,
+                    ep,
+                    self.current_password.clone(),
+                ));
+            }
         }
         if open_ext_sel {
             self.open_extract_dialog(true);
@@ -1520,6 +1643,10 @@ impl OxideZipApp {
                             ui.end_row();
                         });
 
+                    ui.checkbox(
+                        &mut self.comp_auto_store,
+                        "高速归档（图片/音视频/压缩包免重复压缩）",
+                    );
                     ui.checkbox(&mut self.comp_verify, "压缩完成后自动校验完整性");
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
@@ -1557,6 +1684,7 @@ impl OxideZipApp {
                                 } else {
                                     None
                                 },
+                                auto_store_incompressible: self.comp_auto_store,
                             };
                             self.job = Some(start_compress(
                                 ctx.clone(),

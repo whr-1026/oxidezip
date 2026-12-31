@@ -68,14 +68,18 @@ pub fn strip_leading_components(rel: &Path, count: usize) -> Option<PathBuf> {
     }
 }
 
-/// Join a relative sanitized path onto `root` and ensure no existing ancestor symlink escapes `root`.
-pub fn resolve_safe_destination(root: &Path, rel: &Path) -> Result<PathBuf> {
+/// Join a relative sanitized path onto `root` using a pre-canonicalized `canon_root`
+/// and ensure no existing ancestor symlink escapes `root`.
+pub fn resolve_safe_destination_with_canon(
+    root: &Path,
+    canon_root: &Path,
+    rel: &Path,
+) -> Result<PathBuf> {
     let target = root.join(rel);
     if !root.exists() {
         return Ok(target);
     }
 
-    let canon_root = std::fs::canonicalize(root)?;
     let mut ancestor = target.as_path();
     while !ancestor.exists() {
         match ancestor.parent() {
@@ -85,8 +89,11 @@ pub fn resolve_safe_destination(root: &Path, rel: &Path) -> Result<PathBuf> {
     }
 
     if ancestor.exists() {
+        if ancestor == root {
+            return Ok(target);
+        }
         let canon_ancestor = std::fs::canonicalize(ancestor)?;
-        if !canon_ancestor.starts_with(&canon_root) {
+        if !canon_ancestor.starts_with(canon_root) {
             return Err(OxideError::PathTraversal(format!(
                 "symlink escape detected for {}",
                 rel.display()
@@ -97,6 +104,16 @@ pub fn resolve_safe_destination(root: &Path, rel: &Path) -> Result<PathBuf> {
     Ok(target)
 }
 
+/// Join a relative sanitized path onto `root` and ensure no existing ancestor symlink escapes `root`.
+pub fn resolve_safe_destination(root: &Path, rel: &Path) -> Result<PathBuf> {
+    let target = root.join(rel);
+    if !root.exists() {
+        return Ok(target);
+    }
+    let canon_root = std::fs::canonicalize(root)?;
+    resolve_safe_destination_with_canon(root, &canon_root, rel)
+}
+
 /// Apply the configured overwrite policy to a destination file path.
 /// Returns `Ok(None)` when the file should be skipped.
 pub fn resolve_overwrite_path(path: &Path, policy: OverwritePolicy) -> Result<Option<PathBuf>> {
@@ -104,7 +121,27 @@ pub fn resolve_overwrite_path(path: &Path, policy: OverwritePolicy) -> Result<Op
         return Ok(Some(path.to_path_buf()));
     }
     match policy {
-        OverwritePolicy::Overwrite => Ok(Some(path.to_path_buf())),
+        OverwritePolicy::Overwrite => {
+            if path.is_file() {
+                if let Ok(meta) = std::fs::metadata(path) {
+                    let mut perms = meta.permissions();
+                    if perms.readonly() {
+                        #[cfg(windows)]
+                        #[allow(clippy::permissions_set_readonly_false)]
+                        {
+                            perms.set_readonly(false);
+                        }
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            perms.set_mode(perms.mode() | 0o200);
+                        }
+                        let _ = std::fs::set_permissions(path, perms);
+                    }
+                }
+            }
+            Ok(Some(path.to_path_buf()))
+        }
         OverwritePolicy::Skip => Ok(None),
         OverwritePolicy::Fail => Err(OxideError::FileExists(path.to_path_buf())),
         OverwritePolicy::Rename => {
@@ -238,16 +275,37 @@ pub fn unwrap_io_oxide_error(err: io::Error) -> OxideError {
     OxideError::Io(err)
 }
 
-/// Copy from `reader` to `writer` while enforcing budget and cancellation limits.
+/// Copy from `reader` to `writer` reusing a caller-provided buffer while enforcing budget and cancellation limits.
+pub fn copy_limited_with_buf<R: io::Read + ?Sized, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    buf: &mut [u8],
+    budget: &BudgetTracker,
+    cancel: &CancelToken,
+) -> Result<u64> {
+    let mut total = 0u64;
+    loop {
+        cancel.check()?;
+        let n = reader.read(buf)?;
+        if n == 0 {
+            break;
+        }
+        budget.consume(n as u64)?;
+        writer.write_all(&buf[..n])?;
+        total = total.saturating_add(n as u64);
+    }
+    Ok(total)
+}
+
+/// Copy from `reader` to `writer` using a 64 KiB buffer while enforcing budget and cancellation limits.
 pub fn copy_limited<R: io::Read + ?Sized, W: Write>(
     reader: &mut R,
     writer: &mut W,
     budget: &BudgetTracker,
     cancel: &CancelToken,
 ) -> Result<u64> {
-    let mut limited = LimitedWriter::new(writer, budget.clone(), cancel.clone());
-    io::copy(reader, &mut limited).map_err(unwrap_io_oxide_error)?;
-    Ok(limited.bytes_written())
+    let mut buf = vec![0u8; 64 * 1024];
+    copy_limited_with_buf(reader, writer, &mut buf, budget, cancel)
 }
 
 /// Strip Windows verbatim path prefixes (`\\?\UNC\` / `\\?\`) so canonicalized paths stay readable.

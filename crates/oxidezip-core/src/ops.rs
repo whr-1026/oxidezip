@@ -3,15 +3,11 @@
 
 use crate::error::{OxideError, Result};
 use crate::options::{
-    CancelToken, CompressOptions, ExtractOptions, OperationSummary, ProgressCallback, ProgressEvent,
+    CancelToken, CompressOptions, ExtractOptions, OperationSummary, ProgressCallback,
 };
-use crate::security::{
-    normalize_entry_path, resolve_overwrite_path, resolve_safe_destination, sanitize_archive_path,
-    BudgetTracker,
-};
-use crate::{compress, detect_format, extract, list, read_entry_bytes, test_archive};
-use std::fs::{self, File};
-use std::io::Write;
+use crate::security::{normalize_entry_path, resolve_safe_destination, sanitize_archive_path};
+use crate::{compress, detect_format, extract, formats, test_archive, ArchiveFormat};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -93,7 +89,7 @@ fn replace_file_atomic(tmp: &Path, dest: &Path) -> Result<()> {
     }
 }
 
-/// Selectively extract chosen files and/or folders (preserving their relative layout inside `dest`).
+/// Selectively extract chosen files and/or folders in a single streaming pass (no RAM cap).
 pub fn extract_entries(
     archive: &Path,
     selected: &[String],
@@ -102,7 +98,9 @@ pub fn extract_entries(
     progress: Option<ProgressCallback>,
     cancel: &CancelToken,
 ) -> Result<OperationSummary> {
-    let start = Instant::now();
+    if selected.is_empty() {
+        return Err(OxideError::Archive("No entries selected".to_string()));
+    }
     let format = detect_format(archive)?;
     let effective_dest = if dest.as_os_str().is_empty() {
         crate::default_extract_dir(archive)
@@ -111,63 +109,63 @@ pub fn extract_entries(
     };
     fs::create_dir_all(&effective_dest)?;
 
-    let all_entries = list(archive, options.password.as_deref())?;
-    let matched: Vec<_> = all_entries
-        .into_iter()
-        .filter(|e| matches_any_target(&e.path, selected))
-        .collect();
-    if matched.is_empty() {
-        return Err(OxideError::EntryNotFound(selected.join(", ")));
-    }
-
-    let budget = BudgetTracker::new(options.max_total_size);
-    let total = matched.len();
-    let mut bytes_out = 0u64;
-
-    for (idx, entry) in matched.iter().enumerate() {
-        cancel.check()?;
-        let safe_rel = sanitize_archive_path(&entry.path)?;
-        if safe_rel.as_os_str().is_empty() {
-            continue;
-        }
-        let target = resolve_safe_destination(&effective_dest, &safe_rel)?;
-        if entry.is_dir {
-            fs::create_dir_all(&target)?;
-        } else {
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
+    match format {
+        ArchiveFormat::Zip => formats::zip_fmt::extract_selected(
+            archive,
+            Some(selected),
+            false,
+            &effective_dest,
+            options,
+            progress,
+            cancel,
+        ),
+        ArchiveFormat::Oxz => formats::oxz::extract_selected(
+            archive,
+            Some(selected),
+            false,
+            &effective_dest,
+            options,
+            progress,
+            cancel,
+        ),
+        ArchiveFormat::SevenZ => formats::sevenz_fmt::extract_selected(
+            archive,
+            Some(selected),
+            false,
+            &effective_dest,
+            options,
+            progress,
+            cancel,
+        ),
+        ArchiveFormat::Tar
+        | ArchiveFormat::TarGz
+        | ArchiveFormat::TarZst
+        | ArchiveFormat::TarXz
+        | ArchiveFormat::TarBz2 => formats::tar_fmt::extract_selected(
+            format,
+            archive,
+            Some(selected),
+            false,
+            &effective_dest,
+            options,
+            progress,
+            cancel,
+        ),
+        ArchiveFormat::Gz | ArchiveFormat::Zst | ArchiveFormat::Xz | ArchiveFormat::Bz2 => {
+            let expected = ArchiveFormat::strip_archive_extension(archive);
+            if !matches_any_target(&expected, selected) {
+                return Err(OxideError::EntryNotFound(selected.join(", ")));
             }
-            let Some(final_path) = resolve_overwrite_path(&target, options.overwrite)? else {
-                continue;
-            };
-            let max_bytes = options.max_total_size.min(512 * 1024 * 1024) as usize;
-            let data =
-                read_entry_bytes(archive, &entry.path, options.password.as_deref(), max_bytes)?;
-            budget.consume(data.len() as u64)?;
-            let mut out = File::create(&final_path)?;
-            out.write_all(&data)?;
-            out.flush()?;
-            bytes_out += data.len() as u64;
-        }
-        if let Some(ref cb) = progress {
-            cb(ProgressEvent {
-                current_file: entry.path.clone(),
-                entries_done: idx + 1,
-                entries_total: total,
-                bytes_processed: bytes_out,
-                bytes_total: 0,
-            });
+            formats::single_fmt::extract(
+                format,
+                archive,
+                &effective_dest,
+                options,
+                progress,
+                cancel,
+            )
         }
     }
-
-    Ok(OperationSummary {
-        format,
-        entries_processed: total,
-        bytes_in: fs::metadata(archive)?.len(),
-        bytes_out,
-        elapsed_ms: start.elapsed().as_millis(),
-        output_path: effective_dest.display().to_string(),
-    })
 }
 
 /// Safely remove one or more entries (files or folders) from a multi-file archive via atomic rewrite.

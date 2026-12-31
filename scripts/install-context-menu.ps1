@@ -15,8 +15,8 @@ $appKey = 'HKCU:\Software\Classes\Applications\oxidezip-gui.exe'
 $progIdKey = "HKCU:\Software\Classes\$progId"
 $capKey = 'HKCU:\Software\OxideZip\Capabilities'
 $regAppsKey = 'HKCU:\Software\RegisteredApplications'
-$ctxOpenKey = 'HKCU:\Software\Classes\*\shell\OxideZipOpen'
 $ctxDirKey = 'HKCU:\Software\Classes\Directory\shell\OxideZipCompress'
+$ctxDirQuickKey = 'HKCU:\Software\Classes\Directory\shell\OxideZipQuickZip'
 
 function Notify-ShellChanged {
     Add-Type -TypeDefinition @"
@@ -38,7 +38,7 @@ function Ensure-RegKey {
 }
 
 if ($Uninstall) {
-    foreach ($k in @($appKey, $progIdKey, 'HKCU:\Software\OxideZip', $ctxDirKey)) {
+    foreach ($k in @($appKey, $progIdKey, 'HKCU:\Software\OxideZip', $ctxDirKey, $ctxDirQuickKey)) {
         if (Test-Path -LiteralPath $k) {
             Remove-Item -LiteralPath $k -Recurse -Force
             Write-Host "Removed: $k"
@@ -46,6 +46,7 @@ if ($Uninstall) {
     }
     # Use reg.exe for literal `*` path to avoid PowerShell wildcard expansion
     reg.exe delete 'HKCU\Software\Classes\*\shell\OxideZipOpen' /f 2>$null | Out-Null
+    reg.exe delete 'HKCU\Software\Classes\*\shell\OxideZipQuickZip' /f 2>$null | Out-Null
     if (Test-Path -LiteralPath $regAppsKey) {
         Remove-ItemProperty -LiteralPath $regAppsKey -Name 'OxideZip' -ErrorAction SilentlyContinue
     }
@@ -53,6 +54,10 @@ if ($Uninstall) {
         $owp = "HKCU:\Software\Classes\$ext\OpenWithProgids"
         if (Test-Path -LiteralPath $owp) {
             Remove-ItemProperty -LiteralPath $owp -Name $progId -ErrorAction SilentlyContinue
+        }
+        $sfa = "HKCU:\Software\Classes\SystemFileAssociations\$ext\shell\OxideZipSmartExtract"
+        if (Test-Path -LiteralPath $sfa) {
+            Remove-Item -LiteralPath $sfa -Recurse -Force
         }
     }
     Notify-ShellChanged
@@ -82,6 +87,8 @@ $exeDir = Split-Path -Parent $GuiExePath
 $icoPath = Join-Path $exeDir 'oxidezip.ico'
 $iconSpec = if (Test-Path -LiteralPath $icoPath) { "`"$icoPath`",0" } else { "`"$GuiExePath`",0" }
 $openCmd = "`"$GuiExePath`" `"%1`""
+$smartExtCmd = "`"$GuiExePath`" --smart-extract `"%1`""
+$quickZipCmd = "`"$GuiExePath`" --quick-zip `"%1`""
 
 # 1. Applications\oxidezip-gui.exe (enables Windows right-click "打开方式")
 Ensure-RegKey "$appKey\DefaultIcon"
@@ -102,15 +109,21 @@ Set-ItemProperty -LiteralPath $progIdKey -Name '(Default)' -Value 'OxideZip 压�
 Set-ItemProperty -LiteralPath "$progIdKey\DefaultIcon" -Name '(Default)' -Value $iconSpec
 Set-ItemProperty -LiteralPath "$progIdKey\shell\open\command" -Name '(Default)' -Value $openCmd
 
-# 3. OpenWithProgids + Default Apps Capabilities
+# 3. OpenWithProgids + Default Apps Capabilities + 1-click Smart Extract on archive extensions
 Ensure-RegKey "$capKey\FileAssociations"
 Set-ItemProperty -LiteralPath $capKey -Name 'ApplicationName' -Value 'OxideZip'
-Set-ItemProperty -LiteralPath $capKey -Name 'ApplicationDescription' -Value '轻量级 Rust 压缩与解压客户端（支持 ZIP、7Z、OXZ、TAR.ZST 等 12 种格式）'
+Set-ItemProperty -LiteralPath $capKey -Name 'ApplicationDescription' -Value '极速多核 Rust 压缩与解压客户端（支持 ZIP、7Z、OXZ、TAR.ZST 等 12 种格式）'
 foreach ($ext in $extensions) {
     $owp = "HKCU:\Software\Classes\$ext\OpenWithProgids"
     Ensure-RegKey $owp
     Set-ItemProperty -LiteralPath $owp -Name $progId -Value '' -Type String
     Set-ItemProperty -LiteralPath "$capKey\FileAssociations" -Name $ext -Value $progId -Type String
+
+    $sfa = "HKCU:\Software\Classes\SystemFileAssociations\$ext\shell\OxideZipSmartExtract"
+    Ensure-RegKey "$sfa\command"
+    Set-ItemProperty -LiteralPath $sfa -Name '(Default)' -Value 'OxideZip 智能解压到此处'
+    Set-ItemProperty -LiteralPath $sfa -Name 'Icon' -Value $iconSpec
+    Set-ItemProperty -LiteralPath "$sfa\command" -Name '(Default)' -Value $smartExtCmd
 }
 Ensure-RegKey $regAppsKey
 Set-ItemProperty -LiteralPath $regAppsKey -Name 'OxideZip' -Value 'Software\OxideZip\Capabilities' -Type String
@@ -120,18 +133,29 @@ Set-ItemProperty -LiteralPath $regAppsKey -Name 'OxideZip' -Value 'Software\Oxid
 $regIcon = "\`"$icoPath\`",0"
 if (-not (Test-Path -LiteralPath $icoPath)) { $regIcon = "\`"$GuiExePath\`",0" }
 $regOpenCmd = "\`"$GuiExePath\`" \`"%1\`""
+$regQuickZipCmd = "\`"$GuiExePath\`" --quick-zip \`"%1\`""
+
 reg.exe add 'HKCU\Software\Classes\*\shell\OxideZipOpen' /ve /d '使用 OxideZip 打开' /f | Out-Null
 reg.exe add 'HKCU\Software\Classes\*\shell\OxideZipOpen' /v 'Icon' /d $regIcon /f | Out-Null
 reg.exe add 'HKCU\Software\Classes\*\shell\OxideZipOpen\command' /ve /d $regOpenCmd /f | Out-Null
 
+reg.exe add 'HKCU\Software\Classes\*\shell\OxideZipQuickZip' /ve /d 'OxideZip 快速压缩为 .zip' /f | Out-Null
+reg.exe add 'HKCU\Software\Classes\*\shell\OxideZipQuickZip' /v 'Icon' /d $regIcon /f | Out-Null
+reg.exe add 'HKCU\Software\Classes\*\shell\OxideZipQuickZip\command' /ve /d $regQuickZipCmd /f | Out-Null
+
 Ensure-RegKey "$ctxDirKey\command"
-Set-ItemProperty -LiteralPath $ctxDirKey -Name '(Default)' -Value '使用 OxideZip 压缩'
+Set-ItemProperty -LiteralPath $ctxDirKey -Name '(Default)' -Value '使用 OxideZip 压缩...'
 Set-ItemProperty -LiteralPath $ctxDirKey -Name 'Icon' -Value $iconSpec
 Set-ItemProperty -LiteralPath "$ctxDirKey\command" -Name '(Default)' -Value $openCmd
 
+Ensure-RegKey "$ctxDirQuickKey\command"
+Set-ItemProperty -LiteralPath $ctxDirQuickKey -Name '(Default)' -Value 'OxideZip 快速压缩为 .zip'
+Set-ItemProperty -LiteralPath $ctxDirQuickKey -Name 'Icon' -Value $iconSpec
+Set-ItemProperty -LiteralPath "$ctxDirQuickKey\command" -Name '(Default)' -Value $quickZipCmd
+
 Notify-ShellChanged
 
-Write-Host "Registered OxideZip for Windows '打开方式', Default Apps, and Explorer menu."
+Write-Host "Registered OxideZip for Windows '打开方式', Default Apps, and 1-click Explorer actions."
 Write-Host "  EXE : $GuiExePath"
 Write-Host "  ICON: $iconSpec"
 Write-Host "  EXTS: $($extensions -join ', ')"

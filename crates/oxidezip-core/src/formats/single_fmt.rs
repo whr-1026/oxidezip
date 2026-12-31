@@ -185,7 +185,7 @@ pub fn extract(
     };
 
     let mut decoder = make_decoder(format, File::open(archive)?)?;
-    let mut out = File::create(&final_path)?;
+    let mut out = BufWriter::with_capacity(128 * 1024, File::create(&final_path)?);
     let budget = BudgetTracker::new(options.max_total_size);
     let written = copy_limited(&mut decoder, &mut out, &budget, cancel)?;
     out.flush()?;

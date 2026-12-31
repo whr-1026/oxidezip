@@ -52,6 +52,8 @@ pub struct CompressOptions {
     pub zip_method: ZipMethod,
     /// Optional split volume size in bytes (creates `.001`, `.002`, ...).
     pub volume_size: Option<u64>,
+    /// Automatically store known pre-compressed media/archive extensions without wasting CPU.
+    pub auto_store_incompressible: bool,
 }
 
 impl Default for CompressOptions {
@@ -66,8 +68,74 @@ impl Default for CompressOptions {
             follow_symlinks: false,
             zip_method: ZipMethod::Deflated,
             volume_size: None,
+            auto_store_incompressible: true,
         }
     }
+}
+
+/// Returns `true` for strictly pre-compressed binary/media/archive extensions where
+/// re-compressing wastes CPU for negligible or zero size savings.
+pub fn is_incompressible_extension(path: &str) -> bool {
+    let Some((_, ext)) = path.rsplit_once('.') else {
+        return false;
+    };
+    if ext.contains('/') || ext.contains('\\') {
+        return false;
+    }
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "jpg"
+            | "jpeg"
+            | "png"
+            | "webp"
+            | "avif"
+            | "heic"
+            | "heif"
+            | "gif"
+            | "jxl"
+            | "mp4"
+            | "m4v"
+            | "mkv"
+            | "mov"
+            | "webm"
+            | "wmv"
+            | "flv"
+            | "ts"
+            | "avi"
+            | "3gp"
+            | "mp3"
+            | "aac"
+            | "m4a"
+            | "ogg"
+            | "opus"
+            | "wma"
+            | "flac"
+            | "zip"
+            | "7z"
+            | "rar"
+            | "gz"
+            | "tgz"
+            | "zst"
+            | "tzst"
+            | "xz"
+            | "txz"
+            | "bz2"
+            | "tbz2"
+            | "oxz"
+            | "lz4"
+            | "br"
+            | "cab"
+            | "deb"
+            | "rpm"
+            | "apk"
+            | "ipa"
+            | "jar"
+            | "whl"
+            | "nupkg"
+            | "woff2"
+            | "cbz"
+            | "epub"
+    )
 }
 
 /// Parameters controlling archive extraction.

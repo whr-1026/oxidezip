@@ -167,7 +167,10 @@ impl ArchiveFormat {
     }
 
     pub fn supports_multithread(self) -> bool {
-        matches!(self, Self::Oxz | Self::Zst | Self::TarZst)
+        matches!(
+            self,
+            Self::Zip | Self::SevenZ | Self::Oxz | Self::Zst | Self::TarZst
+        )
     }
 
     pub fn default_extension(self) -> &'static str {
