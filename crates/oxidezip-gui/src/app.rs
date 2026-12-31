@@ -10,7 +10,7 @@ use crate::widgets::{
     danger_button, draw_icon, ghost_button, handle_window_resize, icon_button, lerp_color,
     primary_button, secondary_button, segmented_mode_pill, show_modal, IconKind,
 };
-use crate::win_assoc::{self, AssocStatus};
+use crate::win_assoc::{self, AssocSummary};
 use crate::worker::{
     start_add_entries, start_batch_extract, start_benchmark, start_compress, start_convert,
     start_delete_entries, start_extract, start_hash, start_open, start_open_with_system,
@@ -73,8 +73,9 @@ pub struct OxideZipApp {
 
     // Settings dialog
     settings_open: bool,
-    assoc_status: AssocStatus,
+    assoc_summary: AssocSummary,
     assoc_feedback: Option<(String, bool)>,
+    assoc_refresh_rx: Option<std::sync::mpsc::Receiver<()>>,
     prev_window_focused: bool,
 
     // Benchmark dialog (Developer Mode)
@@ -199,8 +200,9 @@ impl OxideZipApp {
             status_msg: startup_notice.clone().unwrap_or_else(|| "就绪".to_string()),
             status_is_error: startup_notice.is_some(),
             settings_open: open_settings,
-            assoc_status: win_assoc::query_status(),
+            assoc_summary: win_assoc::query_summary(),
             assoc_feedback: None,
+            assoc_refresh_rx: None,
             prev_window_focused: true,
             bench_open: false,
             bench_results: None,
@@ -308,7 +310,7 @@ impl OxideZipApp {
 
     fn open_settings(&mut self) {
         self.settings_open = true;
-        self.assoc_status = win_assoc::query_status();
+        self.assoc_summary = win_assoc::query_summary();
         self.assoc_feedback = None;
     }
 
@@ -2799,7 +2801,7 @@ impl OxideZipApp {
             "dlg_settings",
             "设置",
             p,
-            500.0,
+            520.0,
             false,
             &mut settings_open,
             |ui| {
@@ -2863,40 +2865,126 @@ impl OxideZipApp {
                     }
                 });
 
-                ui.add_space(8.0);
+                ui.add_space(4.0);
                 ui.separator();
-                ui.add_space(6.0);
+                ui.add_space(4.0);
 
                 ui.label(RichText::new("系统默认解压途径").strong().size(13.0));
-                ui.add_space(4.0);
-                let (st_text, st_color) = match &self.assoc_status {
-                    AssocStatus::FullDefault => (
-                        "当前状态：已设为本机默认解压程序（支持 16 种格式与右键快捷菜单）"
-                            .to_string(),
+                ui.add_space(2.0);
+                let is_supported = self.assoc_summary.supported;
+                let is_registered = self.assoc_summary.registered;
+                let def_cnt = self.assoc_summary.default_count;
+                let tot_cnt = self.assoc_summary.total_count;
+                let is_full = is_supported && def_cnt == tot_cnt && tot_cnt > 0;
+                let (st_text, st_color) = if !is_supported {
+                    ("当前系统暂不支持一键关联".to_string(), p.text_muted)
+                } else if is_full {
+                    (
+                        format!("已完全设为本机默认解压程序（{def_cnt} / {tot_cnt} 项格式已生效）"),
                         p.success,
-                    ),
-                    AssocStatus::RegisteredWithOtherZipDefault(other) => (
-                        format!("当前状态：已注册 16 种格式与右键菜单（.zip 当前由 {other} 接管）"),
+                    )
+                } else if is_registered {
+                    (
+                        format!(
+                            "已注册 {tot_cnt} 项关联 · 已默认接管 {def_cnt} / {tot_cnt} 项（点灰色格式标签选「始终」秒设）"
+                        ),
                         p.warning,
-                    ),
-                    AssocStatus::NotRegistered => (
-                        "当前状态：尚未设为本机默认解压程序".to_string(),
+                    )
+                } else {
+                    (
+                        format!("尚未设为本机默认解压程序（当前已接管 {def_cnt} / {tot_cnt} 项）"),
                         p.text_muted,
-                    ),
-                    AssocStatus::UnsupportedPlatform => {
-                        ("当前系统暂不支持一键关联".to_string(), p.text_muted)
-                    }
+                    )
                 };
-                ui.add(egui::Label::new(RichText::new(st_text).size(11.8).color(st_color)).wrap());
-                ui.add_space(6.0);
+                ui.add(egui::Label::new(RichText::new(st_text).size(11.3).color(st_color)).wrap());
+                ui.add_space(4.0);
 
-                if !matches!(self.assoc_status, AssocStatus::UnsupportedPlatform) {
-                    let is_full = matches!(self.assoc_status, AssocStatus::FullDefault);
-                    let is_registered = !matches!(self.assoc_status, AssocStatus::NotRegistered);
-                    let is_other_zip = matches!(
-                        self.assoc_status,
-                        AssocStatus::RegisteredWithOtherZipDefault(_)
-                    );
+                if is_supported {
+                    let items_snapshot = self.assoc_summary.items.clone();
+                    let mut clicked_ext: Option<&'static str> = None;
+                    for row_slice in items_snapshot.chunks(8) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            for item in row_slice {
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    Vec2::new(56.0, 21.0),
+                                    Sense::click(),
+                                );
+                                let hov = resp.hovered();
+                                if hov {
+                                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                let t = ctx.animate_bool_responsive(
+                                    ui.make_persistent_id(("ext_pill", item.ext)),
+                                    hov,
+                                );
+                                let (bg, border, fg) = if item.is_oxidezip {
+                                    (
+                                        lerp_color(
+                                            p.success.gamma_multiply(0.14),
+                                            p.success.gamma_multiply(0.24),
+                                            t,
+                                        ),
+                                        p.success.gamma_multiply(0.55),
+                                        p.success,
+                                    )
+                                } else {
+                                    (
+                                        lerp_color(p.bg_capsule, p.bg_hover, t),
+                                        lerp_color(p.border, p.accent, t * 0.8),
+                                        lerp_color(p.text_primary, p.accent, t * 0.4),
+                                    )
+                                };
+                                ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    CornerRadius::same(6),
+                                    Stroke::new(1.0, border),
+                                    StrokeKind::Inside,
+                                );
+                                ui.painter().text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    item.ext,
+                                    FontId::proportional(11.0),
+                                    fg,
+                                );
+                                let tip = if item.is_oxidezip {
+                                    format!("{}：已由 OxideZip 默认打开（点击可重新选择）", item.ext)
+                                } else {
+                                    format!(
+                                        "{}：当前由 {} 打开 · 点击呼出系统原生弹窗点「始终」即可接管",
+                                        item.ext, item.current_owner
+                                    )
+                                };
+                                if resp.on_hover_text(tip).clicked() {
+                                    clicked_ext = Some(item.ext);
+                                }
+                            }
+                        });
+                        ui.add_space(3.0);
+                    }
+                    if let Some(ext) = clicked_ext {
+                        if !self.assoc_summary.registered {
+                            if let Ok(sum) = win_assoc::register_as_default() {
+                                self.assoc_summary = sum;
+                            }
+                        }
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        self.assoc_refresh_rx = Some(rx);
+                        let ctx_bg = ctx.clone();
+                        std::thread::spawn(move || {
+                            let _ = win_assoc::open_with_dialog_for_ext(ext);
+                            let _ = tx.send(());
+                            ctx_bg.request_repaint();
+                        });
+                        self.assoc_feedback = Some((
+                            format!("已打开 {ext} 原生选择弹窗，选中 OxideZip 后点「始终」即可自动变绿。"),
+                            false,
+                        ));
+                    }
+
+                    ui.add_space(2.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         let reg_clicked = if is_full {
@@ -2905,7 +2993,7 @@ impl OxideZipApp {
                                 "set_re_assoc",
                                 p,
                                 "重新注册关联",
-                                Vec2::new(108.0, 28.0),
+                                Vec2::new(108.0, 26.0),
                                 true,
                             )
                             .clicked()
@@ -2915,39 +3003,41 @@ impl OxideZipApp {
                                 "set_def_assoc",
                                 p,
                                 Some(IconKind::Bolt),
-                                "一键设为本机默认解压程序",
-                                Vec2::new(196.0, 28.0),
+                                "一键注册并设为默认",
+                                Vec2::new(164.0, 26.0),
                                 true,
                             )
                             .clicked()
                         };
                         if reg_clicked {
                             match win_assoc::register_as_default() {
-                                Ok(AssocStatus::FullDefault) => {
-                                    self.assoc_status = AssocStatus::FullDefault;
-                                    self.assoc_feedback = Some((
-                                        "已成功设为本机默认解压程序！".to_string(),
-                                        false,
-                                    ));
-                                    self.set_status("已设为本机默认解压程序", false);
-                                }
-                                Ok(AssocStatus::RegisteredWithOtherZipDefault(other)) => {
-                                    self.assoc_status =
-                                        AssocStatus::RegisteredWithOtherZipDefault(other.clone());
-                                    let open_err = win_assoc::open_windows_default_apps().err();
-                                    let msg = match open_err {
-                                        None => format!(
-                                            "已注册 16 种格式与右键菜单！请在弹出的 Windows「默认应用」中点击「设为默认值」以接管 .zip（原：{other}）。"
-                                        ),
-                                        Some(e) => format!(
-                                            "已注册 16 种格式与右键菜单（原 .zip：{other}），但打开系统设置失败: {e}"
-                                        ),
-                                    };
-                                    self.assoc_feedback = Some((msg, false));
-                                    self.set_status("已注册文件关联并打开系统默认应用设置", false);
-                                }
-                                Ok(st) => {
-                                    self.assoc_status = st;
+                                Ok(sum) => {
+                                    let full = sum.default_count == sum.total_count;
+                                    let dc = sum.default_count;
+                                    let tc = sum.total_count;
+                                    self.assoc_summary = sum;
+                                    if full {
+                                        self.assoc_feedback = Some((
+                                            format!("已完全设为本机默认解压程序（{dc}/{tc} 项生效）！"),
+                                            false,
+                                        ));
+                                        self.set_status("已设为本机默认解压程序", false);
+                                    } else {
+                                        let open_err = win_assoc::open_windows_default_apps().err();
+                                        let msg = match open_err {
+                                            None => format!(
+                                                "已注册 {tc} 项独立关联并接管 {dc}/{tc} 项！请在系统设置勾选，或直接点上方灰色标签选「始终」。"
+                                            ),
+                                            Some(e) => format!(
+                                                "已接管 {dc}/{tc} 项；打开系统设置失败: {e}（可直接点上方灰色格式标签）"
+                                            ),
+                                        };
+                                        self.assoc_feedback = Some((msg, false));
+                                        self.set_status(
+                                            format!("已注册关联（{dc}/{tc} 项已生效）"),
+                                            false,
+                                        );
+                                    }
                                 }
                                 Err(e) => {
                                     self.assoc_feedback =
@@ -2962,10 +3052,10 @@ impl OxideZipApp {
                             "set_win_def",
                             p,
                             "系统默认应用",
-                            Vec2::new(98.0, 28.0),
+                            Vec2::new(98.0, 26.0),
                             true,
                         )
-                        .on_hover_text("打开 Windows「默认应用」页面管理各扩展名默认值")
+                        .on_hover_text("直达 Windows 11「默认应用 → OxideZip」专属页")
                         .clicked()
                         {
                             if let Err(e) = win_assoc::open_windows_default_apps() {
@@ -2974,24 +3064,23 @@ impl OxideZipApp {
                             }
                         }
 
-                        if is_other_zip
-                            && ghost_button(ui, "set_ref_assoc", p, None, "刷新", true)
-                                .on_hover_text("重新检测系统默认解压状态")
-                                .clicked()
+                        if ghost_button(ui, "set_ref_assoc", p, None, "刷新", true)
+                            .on_hover_text("使用系统 AssocQueryStringW 实时重新检测 16 项格式")
+                            .clicked()
                         {
-                            self.assoc_status = win_assoc::query_status();
+                            self.assoc_summary = win_assoc::query_summary();
                         }
 
                         if is_registered
                             && danger_button(ui, "set_un_assoc", p, None, "取消关联", true, false)
-                                .on_hover_text("移除 OxideZip 写入的所有文件关联与右键菜单")
+                                .on_hover_text("移除 OxideZip 写入的所有独立 ProgID 与右键菜单")
                                 .clicked()
                         {
                             match win_assoc::unregister_default() {
                                 Ok(()) => {
-                                    self.assoc_status = win_assoc::query_status();
+                                    self.assoc_summary = win_assoc::query_summary();
                                     self.assoc_feedback = Some((
-                                        "已取消本机默认解压程序关联".to_string(),
+                                        "已安全取消所有 OxideZip 关联与右键菜单".to_string(),
                                         false,
                                     ));
                                     self.set_status("已取消默认解压程序关联", false);
@@ -3004,21 +3093,10 @@ impl OxideZipApp {
                             }
                         }
                     });
-                    ui.add_space(4.0);
                     if let Some((ref msg, is_err)) = self.assoc_feedback {
+                        ui.add_space(2.0);
                         let col = if is_err { p.danger } else { p.success };
-                        ui.add(egui::Label::new(RichText::new(msg).size(11.5).color(col)).wrap());
-                    } else {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(
-                                    "注册 .zip/.7z/.oxz/.tar/.zst 等 16 种常见格式与资源管理器右键快捷解压（无需管理员权限）。",
-                                )
-                                .size(11.2)
-                                .color(p.text_muted),
-                            )
-                            .wrap(),
-                        );
+                        ui.add(egui::Label::new(RichText::new(msg).size(11.0).color(col)).wrap());
                     }
                 }
 
@@ -3628,9 +3706,15 @@ impl OxideZipApp {
 impl eframe::App for OxideZipApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if let Some(ref rx) = self.assoc_refresh_rx {
+            if rx.try_recv().is_ok() {
+                self.assoc_summary = win_assoc::query_summary();
+                self.assoc_refresh_rx = None;
+            }
+        }
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         if focused && !self.prev_window_focused && self.settings_open {
-            self.assoc_status = win_assoc::query_status();
+            self.assoc_summary = win_assoc::query_summary();
         }
         self.prev_window_focused = focused;
         self.poll_job(&ctx);

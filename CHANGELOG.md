@@ -2,6 +2,16 @@
 
 All notable changes to OxideZip are documented in this file.
 
+## [1.0.1] - 2026-12-31
+
+### Improved — Smart Official Win32 Default Archiver Association
+- **Accurate OS-level detection (`win_assoc.rs`)**: replaced legacy `.zip\UserChoice`-only lookup with `Shlwapi.dll`'s `AssocQueryStringW`, accurately detecting Windows 11 24H2/26H2 `UserChoiceLatest` across all 16 archive extensions.
+- **Complete per-extension registration**: registers dedicated ProgIDs (`OxideZip.zip`, `OxideZip.7z`, …), `Capabilities\ApplicationIcon`, and `App Paths\oxidezip-gui.exe`, removing legacy shared `OxideZip.Archive` to avoid Open-With duplicates.
+- **Direct Win11 Settings & native 1-tap `SHOpenWithDialog`**: switched Default Apps deep-link to Win32 `ShellExecuteW`, and added **16 interactive format status pills** in Settings (`app.rs`) — green chips indicate active OxideZip ownership; clicking any gray chip pops Windows' native `SHOpenWithDialog` ("Always") and auto-refreshes green on completion.
+- **Synced PowerShell script**: updated `scripts/install-context-menu.ps1` to match per-extension ProgIDs and safe cleanup.
+- **Compact PE icon (`oxidezip_pe.ico`)**: embedded `16/32/48` frames (`9,948 B`, saving `9,860 B`) while keeping full `16/32/48/64` `oxidezip.ico` beside the binary.
+- **Verified**: `fmt` / `clippy -D warnings` 0 warnings, **31/31 tests PASS**, `oxidezip-gui.exe` = **`4.77 MiB (4,997,120 B)`** (`< 5,000,000 B`).
+
 ## [1.0.0] - 2026-12-31
 
 ### Flagship 1.0 Release — Custom Icon, Security Hardening & Bilingual Showcase

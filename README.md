@@ -8,15 +8,15 @@
 
 **极致轻快 · 不足 5 MB · 零广告零弹窗 · 双模式多核 Rust 压缩与解压客户端**
 
-[![Release](https://img.shields.io/badge/Release-v1.0.0-ea580c?style=flat-square&logo=github)](https://github.com/whr-1026/oxidezip/releases/tag/v1.0.0)
+[![Release](https://img.shields.io/badge/Release-v1.0.1-ea580c?style=flat-square&logo=github)](https://github.com/whr-1026/oxidezip/releases/tag/v1.0.1)
 [![Rust](https://img.shields.io/badge/Rust-1.101%2B-orange?style=flat-square&logo=rust)](https://www.rust-lang.org/)
-[![GUI Size](https://img.shields.io/badge/GUI%20Size-4.76%20MiB%20(%3C%205%20MB)-107c10?style=flat-square)](#binary-size-evolution--体积演进)
+[![GUI Size](https://img.shields.io/badge/GUI%20Size-4.77%20MiB%20(%3C%205%20MB)-107c10?style=flat-square)](#binary-size-evolution--体积演进)
 [![Speed vs Bandizip](https://img.shields.io/badge/ZIP%20Compress-3.7%C3%97%20Faster%20vs%20Bandizip-0067c0?style=flat-square)](#benchmarks--性能实测与横向对比)
 [![Formats](https://img.shields.io/badge/Formats-12%20%2B%20Split%20.001-0067c0?style=flat-square)](#supported-formats--支持格式)
 [![License](https://img.shields.io/badge/License-MIT-555555?style=flat-square)](LICENSE)
 [![CI](https://github.com/whr-1026/oxidezip/actions/workflows/ci.yml/badge.svg)](https://github.com/whr-1026/oxidezip/actions)
 
-[Download v1.0.0 / 下载便携版](https://github.com/whr-1026/oxidezip/releases/tag/v1.0.0) ·
+[Download v1.0.1 / 下载便携版](https://github.com/whr-1026/oxidezip/releases/tag/v1.0.1) ·
 [Highlights / 核心亮点](#highlights--核心亮点) ·
 [Visual Tour / 界面预览](#visual-tour--界面与交互预览) ·
 [Benchmarks / 性能实测](#benchmarks--性能实测与横向对比) ·
@@ -37,7 +37,7 @@
 | | English | 中文 |
 | :---: | :--- | :--- |
 | **Speed** | **3.29×–3.95× faster** ZIP compression than Bandizip 7.42 using multi-core Rayon + SIMD `zlib-rs` (AVX2/SSE4.2) + High-Speed Archiving (auto-store 50+ incompressible media types). | 基于多核 Rayon + SIMD `zlib-rs`（AVX2/SSE4.2）与默认开启的高速归档（50+ 媒体格式免重复压缩），实测 ZIP 压缩速度达 Bandizip 7.42 的 **3.29×–3.95×**。 |
-| **`< 5 MB`** | Portable single-file **`oxidezip-gui.exe` = 4.76 MiB** (`4,993,024 B`) — no installer, no runtime bloat, native PE multi-res icon embedded. | 单文件便携客户端仅 **4.76 MiB**（`4,993,024 B`，严格 `< 5 MB`），免安装、零广告、零弹窗，原生内嵌多分辨率高清图标。 |
+| **`< 5 MB`** | Portable single-file **`oxidezip-gui.exe` = 4.77 MiB** (`4,997,120 B`) — no installer, no runtime bloat, native PE multi-res icon embedded. | 单文件便携客户端仅 **4.77 MiB**（`4,997,120 B`，严格 `< 5 MB`），免安装、零广告、零弹窗，原生内嵌多分辨率高清图标。 |
 | **Dual Mode** | Switch instantly via the top **`客户 \| 开发` capsule pill**: **Customer Mode** (clean 4-button UX for everyone) and **Developer Mode** (full 12-format pro toolkit, hashes & benchmark). | 顶栏 **`客户 \| 开发` 分段胶囊**一键切换：**客户模式（默认）**极简直观人人会用；**开发模式**解锁全套专业工具、三合一哈希与 7 格式测速面板。 |
 | **1-Click Default** | Register 16 archive extensions & Explorer right-click quick actions **inside Settings with zero UAC prompt**, strictly honoring Windows 10/11 `UserChoice` protection. | 设置内提供 **「一键设为本机默认解压程序」**，零管理员弹窗注册 **16 种常见格式**与资源管理器右键快捷解压，完全遵循 Windows 10/11 `UserChoice` 安全机制。 |
 
@@ -53,11 +53,11 @@ Full technical workspace with 10-button toolbar (`打开` / `新建压缩` / `�
   <img src="docs/images/gui-developer.png" width="820" alt="OxideZip v1.0.0 — Developer Mode (Warm Obsidian Dark Theme)" />
 </p>
 
-### 1-Click Default System Archiver in Settings · 设置内一键设为本机默认解压程序
-Live status detection for Windows `UserChoice` (never spoofs or patches system hashes), one-click HKCU registration for 16 formats + Explorer context menu, direct jump to Windows Default Apps (`ms-settings:defaultapps`), and safe one-click uninstall cleanup.
+### Smart Default System Archiver in Settings · 设置内智能默认格式管理
+Powered by `AssocQueryStringW` (accurately detects Windows 11 24H2/26H2 `UserChoiceLatest`), dedicated per-extension ProgIDs (`OxideZip.zip`, `OxideZip.7z`, …), `ShellExecuteW` deep-link to Windows Default Apps, and **16 interactive format pills** (click any gray chip to pop Windows' native `SHOpenWithDialog` → **"Always"**).
 
 <p align="center">
-  <img src="docs/images/gui-settings.png" width="800" alt="OxideZip v1.0.0 — Settings Dialog with 1-Click Default Archiver" />
+  <img src="docs/images/gui-settings.png" width="800" alt="OxideZip v1.0.1 — Smart 16-Format Default Archiver Pills" />
 </p>
 
 ### Welcome Workspace (Customer Mode) · 客户模式欢迎首页
@@ -74,9 +74,9 @@ Custom borderless 38px draggable titlebar, centered flagship squircle emblem, cr
 
 ### Feature Comparison · 综合能力对比
 
-| Dimension / 维度 | **OxideZip v1.0.0** | **Bandizip 7.42** | **WinRAR** |
+| Dimension / 维度 | **OxideZip v1.0.1** | **Bandizip 7.42** | **WinRAR** |
 | :--- | :--- | :--- | :--- |
-| **Client Size / 客户端体积** | **4.76 MiB** portable single `.exe` | ~23.13 MiB installed | Separate installer + shell DLLs |
+| **Client Size / 客户端体积** | **4.77 MiB** portable single `.exe` | ~23.13 MiB installed | Separate installer + shell DLLs |
 | **License & Ads / 授权与广告** | **MIT Open-Source · Zero Ads · Zero Popups** | Ad-supported free / paid Pro | 40-day nag screen / paid |
 | **UI & UX / 界面与交互** | **Borderless tactile pills · Dual Mode · Light/Dark** | Classic Win32 UI | Classic Win32 UI |
 | **Multi-Core / 多核并行** | ✅ ZIP (Deflate/Zstd), OXZ, 7Z, TAR.ZST | ✅ ZIP / 7Z | ✅ RAR / ZIP |
@@ -166,9 +166,9 @@ Hardened and audited for the **v1.0.0** release (**31/31 tests passing**, 0 clip
 <a id="binary-size-evolution--体积演进"></a>
 ## Binary Size Evolution / 体积演进
 
-| Artifact | v0.1.0 | v0.2.0 | v0.4.0 | v0.5.0 | v0.6.0 | v0.7.0 | **v1.0.0** |
+| Artifact | v0.1.0 | v0.2.0 | v0.5.0 | v0.6.0 | v0.7.0 | v1.0.0 | **v1.0.1** |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **`oxidezip-gui.exe`** | 17.88 MiB | 4.49 MiB | 4.65 MiB | 4.69 MiB | 4.72 MiB | 4.73 MiB | **4.76 MiB (`4,993,024 B`)** |
+| **`oxidezip-gui.exe`** | 17.88 MiB | 4.49 MiB | 4.69 MiB | 4.72 MiB | 4.73 MiB | 4.76 MiB | **4.77 MiB (`4,997,120 B`)** |
 | **`oxidezip.exe`** | 4.65 MiB | 1.89 MiB | 2.00 MiB | 2.00 MiB | 2.00 MiB | 2.00 MiB | **2.00 MiB (`2,095,616 B`)** |
 
 ---
@@ -177,7 +177,7 @@ Hardened and audited for the **v1.0.0** release (**31/31 tests passing**, 0 clip
 ## Quick Start / 快速开始
 
 ### 1. Portable Windows Client / 便携版下载
-Download **`OxideZip-v1.0.0-windows-x86_64.zip`** from [Releases v1.0.0](https://github.com/whr-1026/oxidezip/releases/tag/v1.0.0), unzip anywhere, and double-click `oxidezip-gui.exe`.  
+Download **`OxideZip-v1.0.1-windows-x86_64.zip`** from [Releases v1.0.1](https://github.com/whr-1026/oxidezip/releases/tag/v1.0.1), unzip anywhere, and double-click `oxidezip-gui.exe`.  
 To make OxideZip your default archiver, open **Settings (`设置`) → System Default Archiver (`系统默认解压途径`) → One-Click Set Default (`一键设为本机默认解压程序`)**.
 
 ### 2. CLI & Session Flags / 命令行与无窗快捷参数

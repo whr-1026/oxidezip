@@ -2,7 +2,7 @@
 //! Gracefully skips on non-Windows hosts or when the Windows SDK is absent so cross-platform CI passes.
 
 fn main() {
-    println!("cargo:rerun-if-changed=assets/oxidezip.ico");
+    println!("cargo:rerun-if-changed=assets/oxidezip_pe.ico");
 
     #[cfg(target_os = "windows")]
     {
@@ -56,7 +56,7 @@ fn embed_windows_icon() {
         Some(d) => PathBuf::from(d),
         None => return,
     };
-    let ico_path = manifest_dir.join("assets").join("oxidezip.ico");
+    let ico_path = manifest_dir.join("assets").join("oxidezip_pe.ico");
     if !ico_path.is_file() {
         println!(
             "cargo:warning=OxideZip icon not found at {}, skipping PE icon embed",
