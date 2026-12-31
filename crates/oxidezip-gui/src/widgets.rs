@@ -12,7 +12,6 @@ use egui::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconKind {
-    Logo,
     Open,
     Compress,
     Extract,
@@ -54,20 +53,6 @@ pub fn draw_icon(painter: &Painter, kind: IconKind, center: Pos2, size: f32, col
     let c = center;
 
     match kind {
-        IconKind::Logo => {
-            let r = Rect::from_center_size(c, Vec2::splat(size * 0.92));
-            painter.rect_filled(r, CornerRadius::same(4), color);
-            let inner = Stroke::new(1.3, Color32::WHITE);
-            let y_top = c.y - s * 0.42;
-            let y_bot = c.y + s * 0.42;
-            painter.line_segment([Pos2::new(c.x, y_top), Pos2::new(c.x, y_bot)], inner);
-            for i in -1..=1 {
-                let y = c.y + (i as f32) * (s * 0.28);
-                let x1 = c.x - s * 0.22;
-                let x2 = c.x + s * 0.22;
-                painter.line_segment([Pos2::new(x1, y), Pos2::new(x2, y)], inner);
-            }
-        }
         IconKind::Folder => {
             let body = Rect::from_min_max(
                 Pos2::new(c.x - s * 0.85, c.y - s * 0.35),

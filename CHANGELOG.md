@@ -2,6 +2,27 @@
 
 All notable changes to OxideZip are documented in this file.
 
+## [1.0.0] - 2026-12-31
+
+### Flagship 1.0 Release — Custom Icon, Security Hardening & Bilingual Showcase
+- **Flagship OxideZip 1.0 Icon**:
+  - Designed custom forged obsidian-titanium squircle icon featuring a copper-orange hexagonal compression vault bisected by a brushed silver zipper seam.
+  - Exported transparent `512×512` README hero (`docs/images/logo.png`), multi-resolution `16/32/48/64` PNG-in-ICO (`crates/oxidezip-gui/assets/oxidezip.ico`, `19,808 B`), and embedded deflate-compressed `48×48` RGBA texture (`assets/icon_48.deflate`, `5,710 B`).
+  - Added cross-platform-safe `crates/oxidezip-gui/build.rs` that embeds `oxidezip.ico` directly into `oxidezip-gui.exe` Win32 PE resources when `rc.exe` is available (gracefully skipping on Linux/macOS CI).
+  - Rendered the new emblem live in the custom borderless titlebar and both Customer/Developer welcome screens (`icon.rs`, `app.rs`).
+- **Security Hardening Audit (5 fixes + regression tests)**:
+  - `security.rs`: blocked NTFS Alternate Data Streams (`:` in path segments) and Windows reserved DOS device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, including trailing dots/spaces/extensions).
+  - `formats/oxz.rs`: enforced strict pre-allocation index bounds (`chunk_count`, `entry_count`, `MAX_CHUNK_RAW_BYTES = 64 MiB`, `MAX_CHUNK_PACKED_BYTES = 64 MiB`) and checked slice access (`.get(s..e)` with `checked_add`) to prevent crafted `.oxz` OOM or panic attacks.
+  - `formats/single_fmt.rs`: switched extraction destination resolution to `resolve_safe_destination(dest, &safe_rel)?` to prevent symlink escapes.
+  - `ops.rs`: disabled symlink traversal (`follow_links(false)`) and skipped symlinks when appending directories.
+  - `worker.rs`: hardened `is_dangerous_executable` against NTFS ADS (`:`) and trailing dot/space extension bypasses (`trick.exe. `), and expanded the dangerous-extension blocklist to 40+ formats (`.jar`, `.iso`, `.chm`, `.cpl`, `.msc`, `.sh`, `.py`, `.vhd`, etc.).
+- **Bilingual README & 1.0 Screenshots**:
+  - Rewrote `README.md` with compelling Chinese/English documentation, hero logo, 4 freshly captured DPI-aware `1380×885` screenshots, benchmarks, security architecture, size evolution, and quick start.
+- **Verification**:
+  - `cargo fmt --all -- --check` PASS; `cargo clippy --workspace --all-targets -- -D warnings` 0 warnings/errors; **`cargo test --workspace` 31/31 PASS**.
+  - **Strict `< 5 MB` size gate**: `oxidezip-gui.exe` = **`4.76 MiB (4,993,024 B)`** (`6,976 B` headroom under `5,000,000 B`); `oxidezip.exe` = **`2.00 MiB (2,095,616 B)`**.
+  - 0 secrets/personal paths found in tracked files; all `unsafe` blocks strictly audited (`zip_fmt.rs` CP936 + `win_assoc.rs` Win32 Registry/Shell).
+
 ## [0.7.0] - 2026-12-31
 
 ### Added — 1-Click Default System Archiver in Settings

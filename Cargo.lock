@@ -1995,7 +1995,7 @@ dependencies = [
 
 [[package]]
 name = "oxidezip-cli"
-version = "0.7.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "indicatif",
@@ -2007,7 +2007,7 @@ dependencies = [
 
 [[package]]
 name = "oxidezip-core"
-version = "0.7.0"
+version = "1.0.0"
 dependencies = [
  "blake3",
  "bzip2",
@@ -2030,10 +2030,11 @@ dependencies = [
 
 [[package]]
 name = "oxidezip-gui"
-version = "0.7.0"
+version = "1.0.0"
 dependencies = [
  "eframe",
  "egui",
+ "flate2",
  "oxidezip-core",
  "rfd",
  "windows-sys 0.61.2",

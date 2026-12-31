@@ -15,6 +15,7 @@ path = "src/main.rs"
 oxidezip-core = { path = "../oxidezip-core", default-features = false }
 eframe.workspace = true
 egui.workspace = true
+flate2.workspace = true
 rfd.workspace = true
 
 [target.'cfg(windows)'.dependencies]

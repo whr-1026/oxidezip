@@ -1,157 +1,222 @@
 <div align="center">
 
+<img src="docs/images/logo.png" width="128" height="128" alt="OxideZip v1.0.0 Logo" />
+
 # OxideZip
 
-**无边框流畅交互 · 一键设为系统默认 · 双模式多核压缩客户端（4.73 MiB）**
+**Blazing-Fast, Ultra-Light (`< 5 MB`), Dual-Mode Desktop Archiver Written in Rust**
 
-**A tactile, borderless, dual-mode, multi-core compression & decompression suite written in Rust — 1-click Windows default archiver registration in Settings, smooth animated rounded-pill hover feedback, crimson close pill, vector icons, warm-obsidian Dark & crisp Light themes, strictly `< 5 MB`.**
+**极致轻快 · 不足 5 MB · 零广告零弹窗 · 双模式多核 Rust 压缩与解压客户端**
 
-[![Rust](https://img.shields.io/badge/Rust-1.101%2B-orange?logo=rust)](https://www.rust-lang.org/)
-[![Client Size](https://img.shields.io/badge/GUI%20Size-4.73%20MiB-107c10)](#体积对比)
-[![Speed vs Bandizip](https://img.shields.io/badge/ZIP%20Compress-3.7%C3%97%20vs%20Bandizip-0067c0)](#横向对比与实测基准)
-[![Formats](https://img.shields.io/badge/Formats-12%20%2B%20Split%20.001-0067c0)](#支持格式)
-[![License](https://img.shields.io/badge/License-MIT-555555)](LICENSE)
+[![Release](https://img.shields.io/badge/Release-v1.0.0-ea580c?style=flat-square&logo=github)](https://github.com/whr-1026/oxidezip/releases/tag/v1.0.0)
+[![Rust](https://img.shields.io/badge/Rust-1.101%2B-orange?style=flat-square&logo=rust)](https://www.rust-lang.org/)
+[![GUI Size](https://img.shields.io/badge/GUI%20Size-4.76%20MiB%20(%3C%205%20MB)-107c10?style=flat-square)](#binary-size-evolution--体积演进)
+[![Speed vs Bandizip](https://img.shields.io/badge/ZIP%20Compress-3.7%C3%97%20Faster%20vs%20Bandizip-0067c0?style=flat-square)](#benchmarks--性能实测与横向对比)
+[![Formats](https://img.shields.io/badge/Formats-12%20%2B%20Split%20.001-0067c0?style=flat-square)](#supported-formats--支持格式)
+[![License](https://img.shields.io/badge/License-MIT-555555?style=flat-square)](LICENSE)
 [![CI](https://github.com/whr-1026/oxidezip/actions/workflows/ci.yml/badge.svg)](https://github.com/whr-1026/oxidezip/actions)
 
-[界面与交互预览](#界面与交互预览) · [横向对比与实测基准](#横向对比与实测基准) · [功能清单](#功能清单) · [支持格式](#支持格式) · [快速开始](#快速开始) · [下载 v0.7.0](https://github.com/whr-1026/oxidezip/releases/latest)
+[Download v1.0.0 / 下载便携版](https://github.com/whr-1026/oxidezip/releases/tag/v1.0.0) ·
+[Highlights / 核心亮点](#highlights--核心亮点) ·
+[Visual Tour / 界面预览](#visual-tour--界面与交互预览) ·
+[Benchmarks / 性能实测](#benchmarks--性能实测与横向对比) ·
+[Security / 安全架构](#security-architecture--安全架构) ·
+[Quick Start / 快速开始](#quick-start--快速开始)
 
 <br />
 
-<img src="docs/images/gui-showcase.png" width="800" alt="OxideZip — 客户模式浅色（默认，无边框流畅交互）" />
+<img src="docs/images/gui-showcase.png" width="820" alt="OxideZip v1.0.0 — Customer Mode (Light Theme)" />
 
 </div>
 
 ---
 
-<a id="界面与交互预览"></a>
-## 界面与交互预览 / Tactile UI Showcase
+<a id="highlights--核心亮点"></a>
+## Highlights / 核心亮点
 
-### 1. v0.7.0 设置内一键设为本机默认解压程序
-- **一键默认关联（零 UAC · 零黑框）**：打开 **「设置」→「系统默认解压途径」**，点击 **`一键设为本机默认解压程序`**，即可通过原生 Win32 注册表 API 为 `.zip/.7z/.oxz/.tar/.gz/.zst/.001` 等 **16 种常见格式**与资源管理器右键快捷菜单完成当前用户（HKCU）注册。
-- **遵循 Windows 10/11 官方安全机制**：实时检测 `.zip` 的系统 `UserChoice` 归属（绝不篡改或伪造哈希）；若当前由其他软件接管，自动跳转至 Windows「默认应用」页面，轻点一次 **「设为默认值」** 即可完成接管，切回窗口自动刷新状态。
-- **一键管理**：同时提供 **「系统默认应用」**、**「刷新」** 与 **「取消关联」** 按钮（卸载时仅清理属于 `OxideZip.Archive` 的条目，绝不覆盖其他软件）。
-- **命令行支持**：`oxidezip-gui.exe --register-default`（无窗注册）、`oxidezip-gui.exe --open-settings`（启动即打开设置页）。
+| | English | 中文 |
+| :---: | :--- | :--- |
+| **Speed** | **3.29×–3.95× faster** ZIP compression than Bandizip 7.42 using multi-core Rayon + SIMD `zlib-rs` (AVX2/SSE4.2) + High-Speed Archiving (auto-store 50+ incompressible media types). | 基于多核 Rayon + SIMD `zlib-rs`（AVX2/SSE4.2）与默认开启的高速归档（50+ 媒体格式免重复压缩），实测 ZIP 压缩速度达 Bandizip 7.42 的 **3.29×–3.95×**。 |
+| **`< 5 MB`** | Portable single-file **`oxidezip-gui.exe` = 4.76 MiB** (`4,993,024 B`) — no installer, no runtime bloat, native PE multi-res icon embedded. | 单文件便携客户端仅 **4.76 MiB**（`4,993,024 B`，严格 `< 5 MB`），免安装、零广告、零弹窗，原生内嵌多分辨率高清图标。 |
+| **Dual Mode** | Switch instantly via the top **`客户 \| 开发` capsule pill**: **Customer Mode** (clean 4-button UX for everyone) and **Developer Mode** (full 12-format pro toolkit, hashes & benchmark). | 顶栏 **`客户 \| 开发` 分段胶囊**一键切换：**客户模式（默认）**极简直观人人会用；**开发模式**解锁全套专业工具、三合一哈希与 7 格式测速面板。 |
+| **1-Click Default** | Register 16 archive extensions & Explorer right-click quick actions **inside Settings with zero UAC prompt**, strictly honoring Windows 10/11 `UserChoice` protection. | 设置内提供 **「一键设为本机默认解压程序」**，零管理员弹窗注册 **16 种常见格式**与资源管理器右键快捷解压，完全遵循 Windows 10/11 `UserChoice` 安全机制。 |
+
+---
+
+<a id="visual-tour--界面与交互预览"></a>
+## Visual Tour / 界面与交互预览
+
+### Developer Mode (Warm Obsidian Dark Theme) · 开发模式（暖黑深色主题）
+Full technical workspace with 10-button toolbar (`打开` / `新建压缩` / `追加` / `解压` / `智能解压` / `测试` / `删除` / `转换` / `哈希` / `测速`), 6-column table with compression ratios, `F3` text/Hex preview, and smooth 140ms animated hover feedback.
 
 <p align="center">
-  <img src="docs/images/gui-settings.png" width="760" alt="OxideZip v0.7.0 — 设置内一键设为本机默认解压程序" />
+  <img src="docs/images/gui-developer.png" width="820" alt="OxideZip v1.0.0 — Developer Mode (Warm Obsidian Dark Theme)" />
 </p>
 
-### 2. 无边框流畅交互与双模式界面
-- **自定义无边框现代标题栏**：支持拖拽移动、双击最大化、8 方向边缘缩放，右上角配备 **`客户 | 开发` 凹槽分段胶囊开关**、浅色/暖黑深色切换图标、设置图标以及**悬停渐变为醒目红色圆角胶囊的关闭按钮**。
-- **全控件平滑悬停与按压反馈**：所有工具栏按钮、窗口控制键、弹窗关闭键、面包屑、表头排序、文件卡片行及欢迎页主按钮均接入 `animate_bool_responsive`（140ms 缓动）与 `PointingHand` 小手指针。
-- **纯矢量单色图标**：零位图模糊、零系统 Emoji 豆腐块，DPI 无损缩放的文件夹、文档、闪电、校验、测速、齿轮滑块、新月/太阳图标。
-- **自定义圆角弹窗**：9 个弹窗全部采用无系统生硬边框的圆角卡片、柔和阴影与红色圆角胶囊关闭键。
+### 1-Click Default System Archiver in Settings · 设置内一键设为本机默认解压程序
+Live status detection for Windows `UserChoice` (never spoofs or patches system hashes), one-click HKCU registration for 16 formats + Explorer context menu, direct jump to Windows Default Apps (`ms-settings:defaultapps`), and safe one-click uninstall cleanup.
 
 <p align="center">
-  <img src="docs/images/gui-developer.png" width="800" alt="OxideZip v0.6.0 — 开发模式暖黑深色主题" />
+  <img src="docs/images/gui-settings.png" width="800" alt="OxideZip v1.0.0 — Settings Dialog with 1-Click Default Archiver" />
 </p>
 
+### Welcome Workspace (Customer Mode) · 客户模式欢迎首页
+Custom borderless 38px draggable titlebar, centered flagship squircle emblem, crisp rounded-pill buttons with animated hover states, and drag-and-drop batch extraction for multiple archives at once.
+
 <p align="center">
-  <img src="docs/images/gui-welcome.png" width="760" alt="OxideZip v0.6.0 — 客户模式欢迎首页" />
+  <img src="docs/images/gui-welcome.png" width="800" alt="OxideZip v1.0.0 — Welcome Screen with Flagship Icon" />
 </p>
 
 ---
 
-<a id="横向对比与实测基准"></a>
-## 横向对比与实测基准：OxideZip vs WinRAR vs Bandizip
+<a id="benchmarks--性能实测与横向对比"></a>
+## Benchmarks & Comparison / 性能实测与横向对比
 
-### 综合能力与竞争优势对比
+### Feature Comparison · 综合能力对比
 
-| 维度 | **OxideZip v0.7.0** | **Bandizip 7.42** | **WinRAR** |
+| Dimension / 维度 | **OxideZip v1.0.0** | **Bandizip 7.42** | **WinRAR** |
 | :--- | :--- | :--- | :--- |
-| **客户端体积 / 安装占用** | **4.73 MiB** 单文件便携（免安装） | ~23.13 MiB（本机实测安装目录） | 独立安装包 + 注册组件 |
-| **上手门槛 / 双模式** | **顶部 `客户 \| 开发` 胶囊一键切换** | 单一专业界面 | 单一传统界面 |
-| **交互质感 / 主题** | **无边框流畅悬停胶囊 + 浅色/暖黑深色双主题** | 传统 Win32 界面 | 传统 Win32 界面 |
-| **授权 / 广告 / 弹窗** | **MIT 开源免费 · 零广告 · 零弹窗** | 免费版含广告，专业版付费 | 40 天试用弹窗，付费授权 |
-| **多核并行压缩** | ✅ **ZIP（Deflate/Zstd）/ OXZ / 7Z / TAR.ZST** 全多核 | ✅ ZIP / 7Z 多核 | ✅ RAR / ZIP 多核 |
-| **SIMD 加速 Deflate** | ✅ **`zlib-rs`（AVX2/SSE4.2）** | ✅ 原生 C/ASM | ✅ 原生 C/ASM |
-| **高速归档（媒体免重复压缩）** | ✅ **内置且默认开启**（50+ 扩展名） | ✅ 免费版支持 | — |
-| **资源管理器一键无窗操作** | ✅ `--smart-extract` / `--quick-zip` | ✅ 完整右键集成 | ✅ 完整右键集成 |
-| **内建三合一哈希与测速** | ✅ **开发模式：CRC32 + SHA-256 + BLAKE3 + 7 格式测速** | 付费/部分格式 | 仅基础校验 |
-| **专有格式边界（诚实标注）** | ❌ **不包含闭源 `.rar5` / `.rev` 恢复记录 / SFX 自解压** | ✅ 解压 RAR | ✅ 独家 `.rar5` 与 `.rev` |
+| **Client Size / 客户端体积** | **4.76 MiB** portable single `.exe` | ~23.13 MiB installed | Separate installer + shell DLLs |
+| **License & Ads / 授权与广告** | **MIT Open-Source · Zero Ads · Zero Popups** | Ad-supported free / paid Pro | 40-day nag screen / paid |
+| **UI & UX / 界面与交互** | **Borderless tactile pills · Dual Mode · Light/Dark** | Classic Win32 UI | Classic Win32 UI |
+| **Multi-Core / 多核并行** | ✅ ZIP (Deflate/Zstd), OXZ, 7Z, TAR.ZST | ✅ ZIP / 7Z | ✅ RAR / ZIP |
+| **SIMD Deflate** | ✅ `zlib-rs` (AVX2/SSE4.2) | ✅ Native C/ASM | ✅ Native C/ASM |
+| **High-Speed Archiving / 高速归档** | ✅ On by default (50+ media extensions) | ✅ Free tier | — |
+| **1-Click Default in Settings** | ✅ Native Win32 HKCU (zero UAC) | ✅ Installer / Settings | ✅ Installer / Settings |
+| **Built-in Hash & Benchmark** | ✅ CRC32 + SHA-256 + BLAKE3 + 7-format bench | Partial / Pro | Basic checksum |
+| **Proprietary Limits / 诚实边界** | ❌ No closed-source `.rar5` / `.rev` / SFX | ✅ Extract RAR | ✅ Exclusive `.rar5` & `.rev` |
 
-### 实测基准（Windows 11 · 32 逻辑核心 · 各取 3 次中位数 · v0.4.0 同款核心引擎实测）
+### Measured Throughput (Windows 11 · 32 Logical Cores · Median of 3 Runs)
 
-#### 语料 1：混合项目（36.78 MiB · 120 文件：100 个 `.rs` 源码 + 20 个 `.jpg/.png/.mp4/.webp` 随机媒体）
+#### Corpus 1: Mixed Project (`36.78 MiB` · 120 files: 100 `.rs` + 20 incompressible `.jpg/.png/.mp4/.webp`)
 
-| 工具 / 格式 | **压缩耗时 / 吞吐** | 对比 Bandizip | **解压耗时 / 吞吐** | 产物大小 |
+| Tool / Format | **Compress Time / Speed** | vs Bandizip | **Extract Time / Speed** | Output Size |
 | :--- | ---: | :---: | ---: | ---: |
-| **OxideZip (.zip Zstd L3)** | **77.1 ms (477.3 MB/s)** | **快 3.95×** | **306.5 ms (120.0 MB/s)** | **11.78 MiB** |
-| **OxideZip (.zip Deflate L6)** | **92.5 ms (397.8 MB/s)** | **快 3.29×** | **271.1 ms (135.7 MB/s)** | 11.96 MiB |
-| **OxideZip (.tar.zst L3)** | **114.1 ms (322.3 MB/s)** | **快 2.67×** | **326.0 ms (112.8 MB/s)** | **11.74 MiB** |
-| **OxideZip (.oxz L5)** | **135.4 ms (271.6 MB/s)** | **快 2.25×** | **292.1 ms (125.9 MB/s)** | 11.97 MiB |
-| **Bandizip 7.42 (.zip L5)** | 304.2 ms (120.9 MB/s) | 基准 | 261.7 ms (140.5 MB/s) | 11.90 MiB |
-| **Win11 `tar.exe` (.zip)** | 391.4 ms (94.0 MB/s) | — | 169.9 ms (216.6 MB/s) | 11.90 MiB |
-| **Bandizip 7.42 (.7z L5)** | 783.3 ms (47.0 MB/s) | — | 295.4 ms (124.5 MB/s) | 11.73 MiB |
-| **OxideZip (.7z L5)** | 5486.0 ms (6.7 MB/s) | 纯 Rust LZMA2 较慢 | 556.7 ms (66.1 MB/s) | 11.77 MiB |
+| **OxideZip (`.zip` Zstd L3)** | **77.1 ms (477.3 MB/s)** | **3.95× faster** | **306.5 ms (120.0 MB/s)** | **11.78 MiB** |
+| **OxideZip (`.zip` Deflate L6)** | **92.5 ms (397.8 MB/s)** | **3.29× faster** | **271.1 ms (135.7 MB/s)** | 11.96 MiB |
+| **OxideZip (`.tar.zst` L3)** | **114.1 ms (322.3 MB/s)** | **2.67× faster** | **326.0 ms (112.8 MB/s)** | **11.74 MiB** |
+| **OxideZip (`.oxz` L5)** | **135.4 ms (271.6 MB/s)** | **2.25× faster** | **292.1 ms (125.9 MB/s)** | 11.97 MiB |
+| **Bandizip 7.42 (`.zip` L5)** | 304.2 ms (120.9 MB/s) | baseline | 261.7 ms (140.5 MB/s) | 11.90 MiB |
+| **Win11 `tar.exe` (`.zip`)** | 391.4 ms (94.0 MB/s) | — | 169.9 ms (216.6 MB/s) | 11.90 MiB |
+| **Bandizip 7.42 (`.7z` L5)** | 783.3 ms (47.0 MB/s) | — | 295.4 ms (124.5 MB/s) | 11.73 MiB |
+| **OxideZip (`.7z` L5)** | 5486.0 ms (6.7 MB/s) | pure-Rust LZMA2 | 556.7 ms (66.1 MB/s) | 11.77 MiB |
 
-#### 语料 2：纯源码文本（25.07 MiB · 100 个 `.rs` 文件 · 零媒体文件）
+#### Corpus 2: Pure Source Code (`25.07 MiB` · 100 `.rs` files · zero media)
 
-| 工具 / 格式 | **压缩耗时 / 吞吐** | 对比 Bandizip | **解压耗时 / 吞吐** | 产物大小 |
+| Tool / Format | **Compress Time / Speed** | vs Bandizip | **Extract Time / Speed** | Output Size |
 | :--- | ---: | :---: | ---: | ---: |
-| **OxideZip (.zip Deflate L6)** | **54.1 ms (463.5 MB/s)** | **快 3.74×** | **242.1 ms (103.5 MB/s)** | 0.24 MiB |
-| **OxideZip (.zip Zstd L3)** | **64.0 ms (391.6 MB/s)** | **快 3.16×** | 254.9 ms (98.3 MB/s) | **0.05 MiB** |
-| **OxideZip (.tar.zst L3)** | **87.1 ms (287.7 MB/s)** | **快 2.32×** | 264.5 ms (94.8 MB/s) | **0.01 MiB** |
-| **OxideZip (.oxz L5)** | **109.6 ms (228.7 MB/s)** | **快 1.84×** | **243.8 ms (102.8 MB/s)** | 0.24 MiB |
-| **Bandizip 7.42 (.zip L5)** | 202.1 ms (124.0 MB/s) | 基准 | 247.8 ms (101.1 MB/s) | 0.17 MiB |
-| **Win11 `tar.exe` (.zip)** | 159.7 ms (156.9 MB/s) | — | 142.9 ms (175.4 MB/s) | 0.17 MiB |
+| **OxideZip (`.zip` Deflate L6)** | **54.1 ms (463.5 MB/s)** | **3.74× faster** | **242.1 ms (103.5 MB/s)** | 0.24 MiB |
+| **OxideZip (`.zip` Zstd L3)** | **64.0 ms (391.6 MB/s)** | **3.16× faster** | 254.9 ms (98.3 MB/s) | **0.05 MiB** |
+| **OxideZip (`.tar.zst` L3)** | **87.1 ms (287.7 MB/s)** | **2.32× faster** | 264.5 ms (94.8 MB/s) | **0.01 MiB** |
+| **OxideZip (`.oxz` L5)** | **109.6 ms (228.7 MB/s)** | **1.84× faster** | **243.8 ms (102.8 MB/s)** | 0.24 MiB |
+| **Bandizip 7.42 (`.zip` L5)** | 202.1 ms (124.0 MB/s) | baseline | 247.8 ms (101.1 MB/s) | 0.17 MiB |
+| **Win11 `tar.exe` (`.zip`)** | 159.7 ms (156.9 MB/s) | — | 142.9 ms (175.4 MB/s) | 0.17 MiB |
 
 ---
 
-<a id="功能清单"></a>
-## 功能清单对比（客户模式 vs 开发模式）
+## Dual-Mode Feature Matrix / 双模式功能清单
 
-| 功能 | 客户模式（默认） | 开发模式（顶部胶囊 / 设置切换） |
+| Feature / 功能 | Customer Mode (Default / 默认) | Developer Mode (Pro / 专业) |
 | :--- | :---: | :---: |
-| 打开 / 浏览 / 搜索压缩包 | ✅ | ✅ |
-| 极简压缩（推荐 ZIP / 更小 7Z / 仅打包） | ✅ | 完整 12 格式 + 算法/等级/线程/分卷/排除 |
-| 一键智能解压 & 多包拖放批量解压 | ✅ | ✅ |
-| 选择性解压选中文件 | ✅ | ✅ |
-| 密码保护 / 加密解压 | ✅（可折叠） | ✅（AES-256 + 头加密） |
-| 双击文件用系统默认程序打开（拦截危险后缀） | ✅（默认双击） | ✅（右键菜单） |
-| 浅色 / 暖黑深色主题与设置持久化 | ✅ | ✅ |
-| 包内追加 / 删除 / 格式转换 | — | ✅ |
-| `F3` 文本 / Hex 快速预览 | 右键「预览内容」 | ✅（默认双击 & `F3`） |
-| 同名冲突策略（覆盖/跳过/重命名/报错） | 自动覆盖 | ✅ |
-| 三合一哈希计算与官方值比对（CRC32/SHA-256/BLAKE3） | — | ✅ |
-| 内置 7 格式性能测速面板 | — | ✅ |
+| Open, browse, sort & search archives | ✅ | ✅ |
+| Simple compress presets (ZIP / 7Z / Store) | ✅ | Full 12 formats, levels, threads, `.001` split, excludes |
+| 1-click Smart Extract & batch multi-archive drop | ✅ | ✅ |
+| Selective extraction (files & folders) | ✅ | ✅ |
+| AES-256 encrypted archives | ✅ (collapsible toggle) | ✅ (AES-256 + 7z header encryption) |
+| Double-click open with OS default app (safe blocklist) | ✅ (default double-click) | ✅ (context menu) |
+| 1-click default system archiver in Settings | ✅ | ✅ |
+| Light / Warm Obsidian Dark theme + INI persistence | ✅ | ✅ |
+| Append / delete entries & format conversion | — | ✅ |
+| `F3` UTF-8 / Hex instant preview | Context menu | ✅ (default double-click & `F3`) |
+| Overwrite policies (`Overwrite`/`Skip`/`Rename`/`Fail`) | Auto overwrite | ✅ |
+| CRC32 + SHA-256 + BLAKE3 hash & comparison | — | ✅ |
+| Built-in 7-format benchmark panel | — | ✅ |
 
-<a id="体积对比"></a>
-## 体积对比
+---
 
-| 产物 | v0.1.0 | v0.2.0 | v0.3.0 | v0.4.0 | v0.5.0 | **v0.6.0（无边框交互）** |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `oxidezip-gui.exe` | 17.88 MiB | 4.49 MiB | 4.57 MiB | 4.65 MiB | 4.69 MiB | **4.72 MiB (`4,948,480 B`)** |
-| `oxidezip.exe` | 4.65 MiB | 1.89 MiB | 1.93 MiB | 2.00 MiB | 2.00 MiB | **2.00 MiB (`2,094,592 B`)** |
+<a id="supported-formats--支持格式"></a>
+## Supported Formats / 支持格式
 
-<a id="支持格式"></a>
-## 支持格式
-
-| 格式 | 扩展名 | 多文件 | AES-256 | 多线程 | 引擎 |
+| Format | Extensions | Multi-File | AES-256 | Parallel | Engine |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **OXZ** | `.oxz` | ✅ | — | ✅ | 自研纯 Rust LZSS + Canonical Huffman + BLAKE3 |
-| **ZIP** | `.zip/.cbz/.whl/.jar` | ✅ | ✅ | ✅ | `zip` + `zlib-rs` SIMD（并行压缩/解压 + 高速归档 + GBK 回退） |
-| **7-Zip** | `.7z` | ✅ | ✅ | ✅ | `sevenz-rust2`（纯 Rust LZMA2 多线程 + 头加密） |
+| **OXZ** | `.oxz` | ✅ | — | ✅ | Clean-room pure-Rust LZSS + Canonical Huffman + BLAKE3 |
+| **ZIP** | `.zip/.cbz/.whl/.jar` | ✅ | ✅ | ✅ | `zip` + `zlib-rs` SIMD (parallel + High-Speed + GBK fallback) |
+| **7-Zip** | `.7z` | ✅ | ✅ | ✅ | `sevenz-rust2` (pure-Rust LZMA2 MT + header encryption) |
 | **TAR.ZST** | `.tar.zst/.tzst` | ✅ | — | ✅ | `tar` + `zstdmt` |
-| **TAR.GZ / XZ / BZ2 / TAR** | `.tar.gz/.tar.xz/.tar.bz2/.tar` | ✅ | — | — | `tar` + `flate2 (zlib-rs)` / `lzma-rust2` / `bzip2` |
-| **GZ / ZST / XZ / BZ2** | `.gz/.zst/.xz/.bz2` | 单文件 | — | Zstd | 对应流式引擎 |
-| **分卷包** | `.001/.002/...` | ✅ | — | — | 自动检测序列并流式合并 |
+| **TAR.GZ / XZ / BZ2 / TAR** | `.tar.gz/.tar.xz/.tar.bz2/.tar` | ✅ | — | — | `tar` + `flate2` / `lzma-rust2` / `bzip2` |
+| **GZ / ZST / XZ / BZ2** | `.gz/.zst/.xz/.bz2` | Single | — | Zstd | Streaming codecs |
+| **Split Volumes** | `.001/.002/...` | ✅ | — | — | Auto-detect & streaming reassembly |
 
-<a id="快速开始"></a>
-## 快速开始
+---
 
-1. 下载 [OxideZip-v0.6.0-windows-x86_64.zip](https://github.com/whr-1026/oxidezip/releases/latest)，解压后双击 `oxidezip-gui.exe`。
-2. 临时会话启动参数（不覆盖已保存配置）：
-   ```powershell
-   oxidezip-gui.exe --mode customer --theme light
-   oxidezip-gui.exe --mode developer --theme dark
-   oxidezip-gui.exe --smart-extract a.zip   # 无窗口智能解压
-   oxidezip-gui.exe --quick-zip .\folder    # 无窗口快速压缩为 .zip
-   ```
-3. （可选）注册 Windows 右键 **「打开方式」**、**默认应用** 与 **一键智能解压 / 快速压缩为 .zip**：
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\scripts\install-context-menu.ps1
-   ```
+<a id="security-architecture--安全架构"></a>
+## Security Architecture / 安全架构
 
-- 开源协议：[MIT License](LICENSE)
-- 更新日志：[CHANGELOG.md](CHANGELOG.md)
+Hardened and audited for the **v1.0.0** release (**31/31 tests passing**, 0 clippy warnings, 0 leaked secrets):
+
+- **Zip Slip & Symlink Escape Defense**: every entry path across ZIP, 7Z, TAR, OXZ, and single-file codecs passes `sanitize_archive_path` + `resolve_safe_destination` (canonical root check); TAR symlinks/hardlinks/device nodes are skipped; folder append disables symlink following (`follow_links(false)`).
+- **NTFS ADS & Windows Reserved Device Blocking**: rejects colons inside archive path segments (e.g. `doc.txt:evil.exe`) and reserved DOS names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, with or without extensions/trailing spaces).
+- **Zip Bomb & Crafted Index Limits**: atomic `BudgetTracker` enforces extraction byte & entry-count caps; `.oxz` validates index section bounds, `chunk_count`, `entry_count`, and per-chunk size limits (`≤ 64 MiB`) before memory allocation, plus whole-archive and per-chunk **BLAKE3** verification.
+- **Safe Double-Click Execution Blocklist**: refuses to directly launch 40+ dangerous executable/script/shortcut extensions (`.exe`, `.msi`, `.bat`, `.ps1`, `.lnk`, `.jar`, `.iso`, `.chm`, etc.) and normalizes trailing dots/spaces (`trick.exe. `) and NTFS ADS tricks.
+- **Windows `UserChoice` Compliance**: 1-click default archiver uses only documented HKCU Win32 APIs and Microsoft's official `ms-settings:defaultapps?registeredAppUser=OxideZip` deep link — never spoofs or bypasses `UserChoice` hashes.
+- **Minimal Audited `unsafe`**: strictly confined to Win32 `MultiByteToWideChar(936)` for legacy GBK ZIP names (`zip_fmt.rs`) and Win32 Registry / `SHChangeNotify` FFI (`win_assoc.rs`).
+
+---
+
+<a id="binary-size-evolution--体积演进"></a>
+## Binary Size Evolution / 体积演进
+
+| Artifact | v0.1.0 | v0.2.0 | v0.4.0 | v0.5.0 | v0.6.0 | v0.7.0 | **v1.0.0** |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`oxidezip-gui.exe`** | 17.88 MiB | 4.49 MiB | 4.65 MiB | 4.69 MiB | 4.72 MiB | 4.73 MiB | **4.76 MiB (`4,993,024 B`)** |
+| **`oxidezip.exe`** | 4.65 MiB | 1.89 MiB | 2.00 MiB | 2.00 MiB | 2.00 MiB | 2.00 MiB | **2.00 MiB (`2,095,616 B`)** |
+
+---
+
+<a id="quick-start--快速开始"></a>
+## Quick Start / 快速开始
+
+### 1. Portable Windows Client / 便携版下载
+Download **`OxideZip-v1.0.0-windows-x86_64.zip`** from [Releases v1.0.0](https://github.com/whr-1026/oxidezip/releases/tag/v1.0.0), unzip anywhere, and double-click `oxidezip-gui.exe`.  
+To make OxideZip your default archiver, open **Settings (`设置`) → System Default Archiver (`系统默认解压途径`) → One-Click Set Default (`一键设为本机默认解压程序`)**.
+
+### 2. CLI & Session Flags / 命令行与无窗快捷参数
+```powershell
+# GUI session overrides (do not overwrite saved settings.ini)
+oxidezip-gui.exe --customer --theme light
+oxidezip-gui.exe --dev --theme dark
+oxidezip-gui.exe --open-settings
+
+# Instant headless Explorer actions
+oxidezip-gui.exe --smart-extract archive.zip
+oxidezip-gui.exe --quick-zip .\my_folder
+oxidezip-gui.exe --register-default
+
+# Standalone CLI (JSON output, hashing, conversion, benchmarks)
+oxidezip.exe list archive.zip --json
+oxidezip.exe hash archive.zip
+oxidezip.exe bench
+```
+
+### 3. Optional PowerShell Context-Menu Script / 可选右键脚本
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install-context-menu.ps1
+# Remove all OxideZip HKCU associations cleanly:
+powershell -ExecutionPolicy Bypass -File .\scripts\install-context-menu.ps1 -Uninstall
+```
+
+### 4. Build from Source / 源码构建
+```powershell
+git clone https://github.com/whr-1026/oxidezip.git
+cd oxidezip
+cargo test --workspace
+cargo build --release --workspace
+```
+
+---
+
+<div align="center">
+
+**[MIT License](LICENSE)** · **[CHANGELOG](CHANGELOG.md)** · **Made with Rust by [whr-1026](https://github.com/whr-1026)**
+
+</div>

@@ -7,8 +7,8 @@ use crate::options::{
     ExtractOptions, OperationSummary, ProgressCallback, ProgressEvent, TestResult,
 };
 use crate::security::{
-    copy_limited, normalize_entry_path, resolve_overwrite_path, sanitize_archive_path,
-    BudgetTracker,
+    copy_limited, normalize_entry_path, resolve_overwrite_path, resolve_safe_destination,
+    sanitize_archive_path, BudgetTracker,
 };
 use bzip2::read::MultiBzDecoder;
 use bzip2::write::BzEncoder;
@@ -172,7 +172,7 @@ pub fn extract(
     fs::create_dir_all(dest)?;
     let out_name = ArchiveFormat::strip_archive_extension(archive);
     let safe_rel = sanitize_archive_path(&out_name)?;
-    let target = dest.join(safe_rel);
+    let target = resolve_safe_destination(dest, &safe_rel)?;
     let Some(final_path) = resolve_overwrite_path(&target, options.overwrite)? else {
         return Ok(OperationSummary {
             format,

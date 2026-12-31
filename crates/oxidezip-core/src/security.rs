@@ -14,9 +14,44 @@ pub fn normalize_entry_path(raw: &str) -> String {
     s.trim_end_matches('/').to_string()
 }
 
-/// Strictly validate and sanitize an archive entry path to prevent Zip Slip attacks.
+/// Return true if a path segment is a reserved Windows DOS device name (`CON`, `PRN`, `AUX`, `NUL`,
+/// `COM1`..`COM9`, `LPT1`..`LPT9`), optionally followed by spaces, dots, or an extension.
+fn is_windows_reserved_name(segment: &str) -> bool {
+    let trimmed = segment.trim_end_matches(['.', ' ']);
+    let stem = trimmed.split('.').next().unwrap_or(trimmed);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Strictly validate and sanitize an archive entry path to prevent Zip Slip, NTFS ADS,
+/// and Windows reserved device name attacks.
 ///
-/// Rejects NUL bytes, Windows drive prefixes, rooted paths, and `..` parent traversal.
+/// Rejects NUL bytes, Windows drive prefixes, rooted paths, `..` parent traversal,
+/// colons inside path segments (NTFS Alternate Data Streams), and reserved DOS device names.
 pub fn sanitize_archive_path(raw: &str) -> Result<PathBuf> {
     if raw.contains('\0') {
         return Err(OxideError::PathTraversal(raw.to_string()));
@@ -36,7 +71,8 @@ pub fn sanitize_archive_path(raw: &str) -> Result<PathBuf> {
     for comp in Path::new(&replaced).components() {
         match comp {
             Component::Normal(seg) => {
-                if seg.to_string_lossy().contains('\0') {
+                let s = seg.to_string_lossy();
+                if s.contains('\0') || s.contains(':') || is_windows_reserved_name(&s) {
                     return Err(OxideError::PathTraversal(raw.to_string()));
                 }
                 clean.push(seg);

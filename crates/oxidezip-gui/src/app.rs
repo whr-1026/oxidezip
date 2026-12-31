@@ -49,6 +49,7 @@ pub struct OxideZipApp {
     mode_override: Option<AppMode>,
     theme_override: Option<bool>,
     palette: Palette,
+    logo_tex: egui::TextureHandle,
     recent: Vec<PathBuf>,
 
     // Open archive state
@@ -165,6 +166,11 @@ impl OxideZipApp {
             Palette::light()
         };
         palette.apply(&cc.egui_ctx);
+        let logo_tex = cc.egui_ctx.load_texture(
+            "oxidezip_logo",
+            crate::icon::build_logo_color_image(),
+            egui::TextureOptions::LINEAR,
+        );
 
         let ext_open_folder = config.open_folder_after_extract;
         let ext_smart = config.smart_extract_default;
@@ -175,6 +181,7 @@ impl OxideZipApp {
             mode_override,
             theme_override,
             palette,
+            logo_tex,
             recent: Vec::new(),
             display_archive: None,
             backing_archive: None,
@@ -982,12 +989,11 @@ impl OxideZipApp {
 
                     // Logo + window title (draggable area on the left)
                     let (logo_rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                    draw_icon(
-                        ui.painter(),
-                        IconKind::Logo,
-                        logo_rect.center(),
-                        18.0,
-                        p.accent,
+                    ui.painter().image(
+                        self.logo_tex.id(),
+                        logo_rect,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
                     );
                     ui.label(
                         RichText::new(&title_text)
@@ -1552,7 +1558,16 @@ impl OxideZipApp {
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     if !is_dev {
-                        ui.add_space((ui.available_height() * 0.24).max(36.0));
+                        ui.add_space((ui.available_height() * 0.20).max(28.0));
+                        let (emblem_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(60.0), Sense::hover());
+                        ui.painter().image(
+                            self.logo_tex.id(),
+                            emblem_rect,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                        ui.add_space(10.0);
                         ui.label(
                             RichText::new("OxideZip")
                                 .size(24.0)
@@ -1617,7 +1632,16 @@ impl OxideZipApp {
                             }
                         }
                     } else {
-                        ui.add_space((ui.available_height() * 0.28).max(40.0));
+                        ui.add_space((ui.available_height() * 0.24).max(32.0));
+                        let (emblem_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                        ui.painter().image(
+                            self.logo_tex.id(),
+                            emblem_rect,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                        ui.add_space(10.0);
                         ui.label(
                             RichText::new("拖放压缩包到此打开，或拖放文件 / 文件夹新建压缩")
                                 .size(14.0)

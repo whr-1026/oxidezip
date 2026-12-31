@@ -31,6 +31,8 @@ const MAGIC: &[u8; 4] = b"OXZ\0";
 const TRAILER_MAGIC: &[u8; 4] = b"OXZE";
 const VERSION: u16 = 1;
 const CHUNK_SIZE: usize = 256 * 1024;
+const MAX_CHUNK_RAW_BYTES: u32 = 64 * 1024 * 1024;
+const MAX_CHUNK_PACKED_BYTES: u32 = 64 * 1024 * 1024;
 const HEADER_LEN: u64 = 16;
 const TRAILER_LEN: u64 = 8 + 4 + 32;
 
@@ -144,9 +146,15 @@ fn read_index(path: &Path, verify_whole_archive: bool) -> Result<(File, OxzIndex
         }
     }
 
-    // Parse index table.
+    // Parse index table with strict bounds checks before allocation.
+    let index_bytes = (file_len - TRAILER_LEN).saturating_sub(index_offset);
     file.seek(SeekFrom::Start(index_offset))?;
     let chunk_count = read_u32(&mut file)? as usize;
+    if (chunk_count as u64).saturating_mul(48) > index_bytes {
+        return Err(OxideError::CorruptedArchive(
+            "OXZ chunk table exceeds index section bounds".to_string(),
+        ));
+    }
     let mut chunks = Vec::with_capacity(chunk_count.min(1_000_000));
     for _ in 0..chunk_count {
         let offset = read_u64(&mut file)?;
@@ -154,6 +162,11 @@ fn read_index(path: &Path, verify_whole_archive: bool) -> Result<(File, OxzIndex
         let packed_len = read_u32(&mut file)?;
         let mut hash = [0u8; 32];
         file.read_exact(&mut hash)?;
+        if raw_len > MAX_CHUNK_RAW_BYTES || packed_len > MAX_CHUNK_PACKED_BYTES {
+            return Err(OxideError::CorruptedArchive(
+                "OXZ chunk size exceeds maximum allowed limit".to_string(),
+            ));
+        }
         if offset.saturating_add(packed_len as u64) > index_offset {
             return Err(OxideError::CorruptedArchive(
                 "OXZ chunk bounds exceed archive body".to_string(),
@@ -168,6 +181,11 @@ fn read_index(path: &Path, verify_whole_archive: bool) -> Result<(File, OxzIndex
     }
 
     let entry_count = read_u32(&mut file)? as usize;
+    if (entry_count as u64).saturating_mul(29) > index_bytes {
+        return Err(OxideError::CorruptedArchive(
+            "OXZ entry table exceeds index section bounds".to_string(),
+        ));
+    }
     let mut entries = Vec::with_capacity(entry_count.min(1_000_000));
     for _ in 0..entry_count {
         let path_len = read_u32(&mut file)? as usize;
@@ -477,9 +495,14 @@ fn read_and_decompress_chunks(
     parallel: bool,
 ) -> Result<Vec<Vec<u8>>> {
     let s = start as usize;
-    let e = s + count as usize;
-    let mut raw_packed = Vec::with_capacity(count as usize);
-    for meta in &chunks[s..e] {
+    let e = s
+        .checked_add(count as usize)
+        .ok_or_else(|| OxideError::CorruptedArchive("OXZ chunk range overflow".to_string()))?;
+    let chunk_slice = chunks
+        .get(s..e)
+        .ok_or_else(|| OxideError::CorruptedArchive("OXZ chunk range out of bounds".to_string()))?;
+    let mut raw_packed = Vec::with_capacity(chunk_slice.len());
+    for meta in chunk_slice {
         cancel.check()?;
         budget.consume(meta.raw_len as u64)?;
         file.seek(SeekFrom::Start(meta.offset))?;
@@ -780,10 +803,21 @@ pub fn read_entry_bytes(archive: &Path, entry_path: &str, max_bytes: usize) -> R
 
     let mut result = Vec::with_capacity((entry.size as usize).min(max_bytes));
     let s = entry.chunk_start as usize;
-    let e = s + entry.chunk_count as usize;
-    for meta in &index.chunks[s..e] {
+    let e = s
+        .checked_add(entry.chunk_count as usize)
+        .ok_or_else(|| OxideError::CorruptedArchive("OXZ chunk range overflow".to_string()))?;
+    let chunk_slice = index
+        .chunks
+        .get(s..e)
+        .ok_or_else(|| OxideError::CorruptedArchive("OXZ chunk range out of bounds".to_string()))?;
+    for meta in chunk_slice {
         if result.len() >= max_bytes {
             break;
+        }
+        if meta.raw_len > MAX_CHUNK_RAW_BYTES {
+            return Err(OxideError::CorruptedArchive(
+                "OXZ chunk size exceeds maximum allowed limit".to_string(),
+            ));
         }
         file.seek(SeekFrom::Start(meta.offset))?;
         let mut buf = vec![0u8; meta.packed_len as usize];

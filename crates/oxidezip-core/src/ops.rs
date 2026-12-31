@@ -42,8 +42,11 @@ fn copy_path_into(src: &Path, dst_root: &Path) -> Result<()> {
         return Ok(());
     }
     fs::create_dir_all(&target)?;
-    for entry in walkdir::WalkDir::new(src) {
+    for entry in walkdir::WalkDir::new(src).follow_links(false) {
         let dent = entry.map_err(|e| OxideError::Io(std::io::Error::other(e.to_string())))?;
+        if dent.file_type().is_symlink() {
+            continue;
+        }
         let rel = dent.path().strip_prefix(src).unwrap_or(dent.path());
         let dst = target.join(rel);
         if dent.file_type().is_dir() {

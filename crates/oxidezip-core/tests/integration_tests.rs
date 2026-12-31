@@ -940,3 +940,102 @@ fn overwrite_readonly_file_succeeds() {
         "new updated content"
     );
 }
+
+#[test]
+fn security_blocks_ntfs_ads_and_windows_reserved_names() {
+    for bad in [
+        "doc.txt:evil.exe",
+        "dir/a:b",
+        "CON",
+        "NUL.txt",
+        "com1.log",
+        "LPT9",
+        "aux.",
+        "prn ",
+        "nested/CON.rs",
+    ] {
+        assert!(
+            matches!(
+                oxidezip_core::security::sanitize_archive_path(bad),
+                Err(OxideError::PathTraversal(_))
+            ),
+            "expected PathTraversal for {bad}"
+        );
+    }
+    for ok in [
+        "console.txt",
+        "my_aux/file.rs",
+        "normal/com10.log",
+        "docs/notes.md",
+    ] {
+        assert!(
+            oxidezip_core::security::sanitize_archive_path(ok).is_ok(),
+            "expected allowed path for {ok}"
+        );
+    }
+}
+
+#[test]
+fn security_blocks_crafted_malicious_oxz_index_bounds() {
+    let tmp = TempDir::new().unwrap();
+    let cancel = CancelToken::new();
+
+    // Case 1: Inflated chunk_count far exceeding index section size.
+    let bad_count = tmp.path().join("bad_count.oxz");
+    {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"OXZ\0");
+        buf.extend_from_slice(&1u16.to_le_bytes()); // version
+        buf.extend_from_slice(&0u16.to_le_bytes()); // flags
+        buf.extend_from_slice(&(256 * 1024u32).to_le_bytes()); // chunk_size
+        buf.extend_from_slice(&1u32.to_le_bytes()); // entry_count
+        let index_offset = buf.len() as u64;
+        buf.extend_from_slice(&1_000_000u32.to_le_bytes()); // wildly inflated chunk_count
+        buf.extend_from_slice(&0u32.to_le_bytes()); // padding
+                                                    // Trailer
+        buf.extend_from_slice(&index_offset.to_le_bytes());
+        buf.extend_from_slice(b"OXZE");
+        buf.extend_from_slice(&[0u8; 32]);
+        fs::write(&bad_count, &buf).unwrap();
+    }
+    assert!(matches!(
+        list(&bad_count, None),
+        Err(OxideError::CorruptedArchive(_))
+    ));
+    assert!(matches!(
+        extract(
+            &bad_count,
+            &tmp.path().join("out1"),
+            &ExtractOptions::default(),
+            None,
+            &cancel
+        ),
+        Err(OxideError::CorruptedArchive(_))
+    ));
+
+    // Case 2: Valid index byte length but raw_len exceeds MAX_CHUNK_RAW_BYTES (64 MiB).
+    let bad_raw = tmp.path().join("bad_raw.oxz");
+    {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"OXZ\0");
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&(256 * 1024u32).to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        let index_offset = buf.len() as u64;
+        buf.extend_from_slice(&1u32.to_le_bytes()); // chunk_count = 1
+        buf.extend_from_slice(&16u64.to_le_bytes()); // offset
+        buf.extend_from_slice(&(128 * 1024 * 1024u32).to_le_bytes()); // raw_len = 128 MiB > 64 MiB
+        buf.extend_from_slice(&0u32.to_le_bytes()); // packed_len
+        buf.extend_from_slice(&[0u8; 32]); // hash
+        buf.extend_from_slice(&0u32.to_le_bytes()); // entry_count = 0
+        buf.extend_from_slice(&index_offset.to_le_bytes());
+        buf.extend_from_slice(b"OXZE");
+        buf.extend_from_slice(&[0u8; 32]);
+        fs::write(&bad_raw, &buf).unwrap();
+    }
+    assert!(matches!(
+        list(&bad_raw, None),
+        Err(OxideError::CorruptedArchive(_))
+    ));
+}

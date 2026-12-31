@@ -498,16 +498,26 @@ pub fn start_batch_extract(
 }
 
 fn is_dangerous_executable(entry_path: &str) -> bool {
-    let Some(ext) = Path::new(entry_path).extension().and_then(|e| e.to_str()) else {
+    if entry_path.contains(':') {
+        return true;
+    }
+    let trimmed = entry_path.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    let Some(ext) = Path::new(trimmed).extension().and_then(|e| e.to_str()) else {
         return false;
     };
     matches!(
         ext.to_ascii_lowercase().as_str(),
         "exe"
             | "msi"
+            | "msp"
+            | "mst"
+            | "msu"
             | "bat"
             | "cmd"
             | "ps1"
+            | "ps2"
+            | "psm1"
+            | "psd1"
             | "vbs"
             | "vbe"
             | "js"
@@ -522,6 +532,26 @@ fn is_dangerous_executable(entry_path: &str) -> bool {
             | "lnk"
             | "dll"
             | "sys"
+            | "jar"
+            | "cpl"
+            | "msc"
+            | "inf"
+            | "ins"
+            | "isp"
+            | "scf"
+            | "url"
+            | "appref-ms"
+            | "sh"
+            | "py"
+            | "pyw"
+            | "chm"
+            | "iso"
+            | "img"
+            | "vhd"
+            | "vhdx"
+            | "diagcab"
+            | "application"
+            | "gadget"
     )
 }
 
@@ -600,4 +630,37 @@ pub fn start_open_with_system(
             }
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_dangerous_executable;
+
+    #[test]
+    fn blocks_dangerous_executables_and_bypasses() {
+        for bad in [
+            "evil.exe",
+            "trick.exe. ",
+            "trick.BAT...",
+            "doc.txt:evil.exe",
+            "drop.jar",
+            "run.ps1",
+            "fake.lnk",
+            "payload.iso",
+            "script.sh",
+            "setup.msi",
+            "notes.chm",
+        ] {
+            assert!(is_dangerous_executable(bad), "expected blocked: {bad}");
+        }
+        for safe in [
+            "report.pdf",
+            "notes.txt",
+            "photo.png",
+            "main.rs",
+            "README.md",
+        ] {
+            assert!(!is_dangerous_executable(safe), "expected allowed: {safe}");
+        }
+    }
 }

@@ -1,84 +1,67 @@
-//! Procedural crisp 64×64 RGBA application icon for OxideZip window titlebar and taskbar.
+//! Embedded flagship OxideZip 1.0 icon (48×48 RGBA stored deflate-compressed for < 5 MB binary budget).
 
-use egui::IconData;
+use egui::{ColorImage, IconData};
+use flate2::read::DeflateDecoder;
+use std::io::Read;
 
-/// Build the OxideZip geometric emblem icon (rounded indigo-cyan gradient badge with a crisp zipper glyph).
-pub fn build_app_icon() -> IconData {
-    const SIZE: usize = 64;
-    let mut rgba = vec![0u8; SIZE * SIZE * 4];
+pub const ICON_SIZE: usize = 48;
+const EXPECTED_RGBA_LEN: usize = ICON_SIZE * ICON_SIZE * 4;
+const ICON_DEFLATE: &[u8] = include_bytes!("../assets/icon_48.deflate");
 
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-            let half = SIZE as f32 * 0.5;
-
-            // Signed distance to rounded rectangle (radius 14).
-            let dx = (fx - half).abs() - (half - 14.0 - 2.0);
-            let dy = (fy - half).abs() - (half - 14.0 - 2.0);
-            let outside = (dx.max(0.0).hypot(dy.max(0.0))) + dx.max(dy).min(0.0) - 14.0;
-
-            let alpha = (0.5 - outside).clamp(0.0, 1.0);
-            if alpha <= 0.0 {
-                continue;
-            }
-
-            // Diagonal indigo -> electric cyan background gradient.
-            let t = ((fx + fy) / (SIZE as f32 * 2.0)).clamp(0.0, 1.0);
-            let mut r = 49.0 * (1.0 - t) + 14.0 * t;
-            let mut g = 60.0 * (1.0 - t) + 165.0 * t;
-            let mut b = 195.0 * (1.0 - t) + 233.0 * t;
-
-            // Subtle inner highlight border.
-            if outside > -2.2 && outside < -0.5 {
-                r = r * 0.65 + 255.0 * 0.35;
-                g = g * 0.65 + 255.0 * 0.35;
-                b = b * 0.65 + 255.0 * 0.35;
-            }
-
-            // White archive box silhouette & zipper teeth centered horizontally.
-            let cx = fx - half;
-            let in_box = cx.abs() <= 17.0 && (13.0..=51.0).contains(&fy);
-            let in_box_inner = cx.abs() <= 13.0 && (17.0..=47.0).contains(&fy);
-            if in_box && !in_box_inner {
-                r = 248.0;
-                g = 250.0;
-                b = 252.0;
-            }
-
-            // Zipper teeth along center line.
-            let tooth_y = fy as i32;
-            if (17..=36).contains(&tooth_y) && tooth_y % 6 < 3 {
-                let left_side = (tooth_y / 6) % 2 == 0;
-                if (left_side && (-5.0..=0.5).contains(&cx))
-                    || (!left_side && (-0.5..=5.0).contains(&cx))
-                {
-                    r = 248.0;
-                    g = 250.0;
-                    b = 252.0;
-                }
-            }
-
-            // Zipper pull handle.
-            let in_pull = cx.abs() <= 6.5 && (37.0..=46.0).contains(&fy);
-            let in_pull_hole = cx.abs() <= 2.6 && (40.0..=43.5).contains(&fy);
-            if in_pull && !in_pull_hole {
-                r = 254.0;
-                g = 240.0;
-                b = 138.0;
-            }
-
-            let idx = (y * SIZE + x) * 4;
-            rgba[idx] = r.round().clamp(0.0, 255.0) as u8;
-            rgba[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
-            rgba[idx + 2] = b.round().clamp(0.0, 255.0) as u8;
-            rgba[idx + 3] = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
-        }
+fn decode_icon_rgba() -> Vec<u8> {
+    let mut decoder = DeflateDecoder::new(ICON_DEFLATE);
+    let mut rgba = Vec::with_capacity(EXPECTED_RGBA_LEN);
+    if decoder.read_to_end(&mut rgba).is_ok() && rgba.len() == EXPECTED_RGBA_LEN {
+        rgba
+    } else {
+        vec![0u8; EXPECTED_RGBA_LEN]
     }
+}
 
+/// Build the window/taskbar `IconData` from the embedded 48×48 flagship emblem.
+pub fn build_app_icon() -> IconData {
     IconData {
-        rgba,
-        width: SIZE as u32,
-        height: SIZE as u32,
+        rgba: decode_icon_rgba(),
+        width: ICON_SIZE as u32,
+        height: ICON_SIZE as u32,
+    }
+}
+
+/// Build an `egui::ColorImage` texture for crisp titlebar and welcome-screen rendering.
+pub fn build_logo_color_image() -> ColorImage {
+    ColorImage::from_rgba_unmultiplied([ICON_SIZE, ICON_SIZE], &decode_icon_rgba())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_icon_decodes_to_exact_rgba_with_visible_pixels() {
+        let icon = build_app_icon();
+        assert_eq!(icon.width, ICON_SIZE as u32);
+        assert_eq!(icon.height, ICON_SIZE as u32);
+        assert_eq!(icon.rgba.len(), EXPECTED_RGBA_LEN);
+        let opaque_pixels = icon
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] > 200)
+            .count();
+        assert!(
+            opaque_pixels > ICON_SIZE * ICON_SIZE / 2,
+            "expected >50% opaque icon pixels, got {opaque_pixels}"
+        );
+        let transparent_corners = [
+            icon.rgba[3],
+            icon.rgba[(ICON_SIZE - 1) * 4 + 3],
+            icon.rgba[(ICON_SIZE * (ICON_SIZE - 1)) * 4 + 3],
+            icon.rgba[(ICON_SIZE * ICON_SIZE - 1) * 4 + 3],
+        ];
+        assert!(
+            transparent_corners.iter().all(|&a| a < 16),
+            "expected transparent squircle corners, got {transparent_corners:?}"
+        );
     }
 }
