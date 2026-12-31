@@ -623,3 +623,169 @@ fn extract_handles_empty_and_nonexistent_nested_dest() {
         "default path verification ok"
     );
 }
+
+#[test]
+fn compute_file_hashes_matches_known_values() {
+    let tmp = TempDir::new().unwrap();
+    let f = tmp.path().join("hash_sample.txt");
+    fs::write(&f, b"hello oxidezip").unwrap();
+    let h = oxidezip_core::compute_file_hashes(&f, None, &CancelToken::new()).unwrap();
+    assert_eq!(h.file_size, 14);
+    assert_eq!(h.crc32.len(), 8);
+    assert_eq!(h.sha256.len(), 64);
+    assert_eq!(h.blake3.len(), 64);
+    assert_eq!(
+        h.blake3,
+        blake3::hash(b"hello oxidezip").to_hex().to_string()
+    );
+    let mut expected_crc = crc32fast::Hasher::new();
+    expected_crc.update(b"hello oxidezip");
+    assert_eq!(h.crc32, format!("{:08x}", expected_crc.finalize()));
+}
+
+#[test]
+fn split_and_join_volumes_roundtrip() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("big.bin");
+    let data: Vec<u8> = (0..200_000u32)
+        .map(|i| (i.wrapping_mul(37) % 251) as u8)
+        .collect();
+    fs::write(&src, &data).unwrap();
+
+    let parts = oxidezip_core::split_file(&src, 64 * 1024, false).unwrap();
+    assert!(parts.len() >= 4);
+    assert!(parts[0].to_string_lossy().ends_with(".001"));
+
+    let detected = oxidezip_core::detect_volume_set(&parts[1]).unwrap();
+    assert_eq!(detected.len(), parts.len());
+
+    let joined = tmp.path().join("joined.bin");
+    let n = oxidezip_core::join_volumes(&parts[0], &joined, &CancelToken::new()).unwrap();
+    assert_eq!(n, data.len() as u64);
+    assert_eq!(fs::read(&joined).unwrap(), data);
+}
+
+#[test]
+fn selective_extract_entries_files_and_folders() {
+    let tmp = TempDir::new().unwrap();
+    build_fixture(tmp.path());
+    let src_root = tmp.path().join("root");
+    let cancel = CancelToken::new();
+
+    for fmt in [
+        ArchiveFormat::Zip,
+        ArchiveFormat::Oxz,
+        ArchiveFormat::SevenZ,
+        ArchiveFormat::TarZst,
+    ] {
+        let arc = tmp.path().join(format!("sel.{}", fmt.default_extension()));
+        compress(
+            std::slice::from_ref(&src_root),
+            &arc,
+            &CompressOptions {
+                format: Some(fmt),
+                ..Default::default()
+            },
+            None,
+            &cancel,
+        )
+        .unwrap();
+
+        let dest = tmp.path().join(format!(
+            "sel_out_{}",
+            fmt.default_extension().replace('.', "_")
+        ));
+        oxidezip_core::extract_entries(
+            &arc,
+            &["root/hello.txt".to_string(), "root/中文目录".to_string()],
+            &dest,
+            &ExtractOptions::default(),
+            None,
+            &cancel,
+        )
+        .unwrap();
+        assert!(dest.join("root/hello.txt").is_file());
+        assert!(dest.join("root/中文目录/说明文档.md").is_file());
+        assert!(!dest.join("root/nested/multi_chunk.log").exists());
+    }
+}
+
+#[test]
+fn add_delete_and_convert_archive_entries() {
+    let tmp = TempDir::new().unwrap();
+    let f1 = tmp.path().join("one.txt");
+    let f2 = tmp.path().join("two.txt");
+    let f3 = tmp.path().join("three.txt");
+    fs::write(&f1, "one content").unwrap();
+    fs::write(&f2, "two content").unwrap();
+    fs::write(&f3, "three content").unwrap();
+    let cancel = CancelToken::new();
+
+    for fmt in [ArchiveFormat::Zip, ArchiveFormat::Oxz] {
+        let arc = tmp.path().join(format!("mod.{}", fmt.default_extension()));
+        compress(
+            &[f1.clone(), f2.clone()],
+            &arc,
+            &CompressOptions {
+                format: Some(fmt),
+                ..Default::default()
+            },
+            None,
+            &cancel,
+        )
+        .unwrap();
+
+        // Append `three.txt` into `extra/`
+        oxidezip_core::add_entries(
+            &arc,
+            std::slice::from_ref(&f3),
+            "extra",
+            &CompressOptions::default(),
+            None,
+            &cancel,
+        )
+        .unwrap();
+        let after_add = list(&arc, None).unwrap();
+        assert!(after_add.iter().any(|e| e.path == "extra/three.txt"));
+
+        // Delete `two.txt`
+        oxidezip_core::delete_entries(&arc, &["two.txt".to_string()], None, &cancel).unwrap();
+        let after_del = list(&arc, None).unwrap();
+        assert!(after_del.iter().any(|e| e.path == "one.txt"));
+        assert!(after_del.iter().any(|e| e.path == "extra/three.txt"));
+        assert!(!after_del.iter().any(|e| e.path == "two.txt"));
+    }
+
+    // Convert `.zip` -> `.oxz` -> `.tar.zst`
+    let zip_arc = tmp.path().join("mod.zip");
+    let oxz_cvt = tmp.path().join("cvt.oxz");
+    let tzst_cvt = tmp.path().join("cvt.tar.zst");
+    oxidezip_core::convert_archive(
+        &zip_arc,
+        &oxz_cvt,
+        None,
+        &CompressOptions {
+            format: Some(ArchiveFormat::Oxz),
+            ..Default::default()
+        },
+        None,
+        &cancel,
+    )
+    .unwrap();
+    oxidezip_core::convert_archive(
+        &oxz_cvt,
+        &tzst_cvt,
+        None,
+        &CompressOptions {
+            format: Some(ArchiveFormat::TarZst),
+            ..Default::default()
+        },
+        None,
+        &cancel,
+    )
+    .unwrap();
+    let final_entries = list(&tzst_cvt, None).unwrap();
+    assert!(final_entries.iter().any(|e| e.path == "one.txt"));
+    assert!(final_entries.iter().any(|e| e.path == "extra/three.txt"));
+    assert!(!final_entries.iter().any(|e| e.path == "two.txt"));
+}

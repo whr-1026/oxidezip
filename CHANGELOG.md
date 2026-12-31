@@ -2,18 +2,26 @@
 
 All notable changes to OxideZip are documented in this file.
 
-## [0.2.0] - 2026-12-31
+## [0.3.0] - 2026-12-31
 
-### Changed & Improved
-- **74.9% Binary Size Reduction**: `oxidezip-gui.exe` shrunk from **17.88 MiB → 4.49 MiB (`4,703,232` bytes)** and `oxidezip.exe` from **4.65 MiB → 1.89 MiB (`1,980,928` bytes)** via:
-  - Switching `eframe` to `glow`-only with `default-features = false` (dropped `wgpu`, `naga`, `ash`, `epaint_default_fonts`, `accesskit`, `fontique`, `egui_extras`).
-  - Removing `globset`/`regex`, `chrono`, `zopfli`, duplicate `zlib-rs`, and replacing Windows `encoding_rs` lookup tables with native OS `MultiByteToWideChar(936)`.
-  - Size-optimized release profile: `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`.
-- **Minimalist Single-Pane Frontend**: Streamlined `oxidezip-gui` to 4 top toolbar actions (`打开`, `新建压缩`, `解压`, `校验`), a clean drop home, a single-pane aligned file table with inline `进入`/`提取` buttons, 3 focused dialogs, and an optional "解压完成后打开目标文件夹" toggle.
-- **Default Extract Path Fixes**: Added `strip_verbatim_prefix`, `fallback_user_dir` (`Downloads` → `Desktop` → `USERPROFILE` → `cwd` → `temp`), and `default_extract_dir`; `extract()` auto-resolves empty destination paths and creates missing nested folders automatically.
-- **Native Windows "打开方式" & Default Apps Registration**: Upgraded `scripts/install-context-menu.ps1` (pure `HKCU`) to register `Applications\oxidezip-gui.exe`, `OxideZip.Archive` ProgID, `OpenWithProgids`, `Capabilities\FileAssociations`, and `RegisteredApplications` across 15 archive extensions, fixing PowerShell `*` wildcard handling and quoted `%1` paths for filenames with spaces.
+### Added & Redesigned
+- **Utilitarian Minimalist UI (NanaZip / 7-Zip / Bandizip style)**:
+  - Default **Windows 11 Fluent Neutral Light** theme (`#F3F3F3` chrome, `#FFFFFF` file list, `#0067C0` restrained accent) + optional neutral Dark theme.
+  - Replaced empty marketing card with a clean functional workspace, flat 38px toolbar (`打开`, `新建压缩`, `追加`, `解压`, `智能解压`, `测试`, `删除`, `转换`, `信息/哈希`), clickable breadcrumb address bar, and dense fixed-width sortable multi-select file table.
+  - Added keyboard shortcuts: `Ctrl+O`, `Ctrl+N`, `Ctrl+E`, `Ctrl+T`, `Ctrl+A`, `Backspace`, `F3`, `Delete`.
+- **Complete Archiver Feature Set (`oxidezip-core`, `oxidezip-cli`, `oxidezip-gui`)**:
+  - Multi-selection & **Selective Extraction** (`extract_entries`).
+  - Atomic **Append Files/Folders** (`add_entries`) and **Delete Entries** (`delete_entries`).
+  - **Format Conversion** (`convert_archive`: e.g. `.zip` ↔ `.oxz` ↔ `.7z` ↔ `.tar.zst`).
+  - **Split Volumes & Auto-Join** (`.001/.002/...` via `split_file`, `detect_volume_set`, `join_volumes`, transparent opening in GUI, and `--split-mb` in CLI).
+  - **Hash Calculator & Verifier** (`CRC32`, `SHA-256`, `BLAKE3` single-pass streaming + paste-to-verify UI).
+  - **Quick View Modal (`F3`)** for UTF-8 text and binary hex preview.
+  - Optional `serde` feature on `oxidezip-core` disabled by `oxidezip-gui` to stay strictly `< 5 MB` (**`4.57 MiB`**).
+  - Added `.001` split-volume extension to `scripts/install-context-menu.ps1`.
+
+## [0.2.0] - 2026-12-31
+- Shrunk `oxidezip-gui.exe` from 17.88 MiB → 4.49 MiB (`glow`-only + `opt-level = "z"` + `lto = "fat"` + `panic = "abort"` + `strip`).
+- Fixed default extract path fallback (`Downloads` → `Desktop` → `USERPROFILE` → `cwd` → `temp`) and upgraded HKCU Windows "打开方式" registration.
 
 ## [0.1.0] - 2026-12-30
-
-### Added
-- Initial release of `oxidezip-core`, `oxidezip-cli`, and `oxidezip-gui` with 12 supported formats, pure-Rust parallel `.oxz` engine (`LZSS + Canonical Huffman + BLAKE3`), AES-256 encryption, GBK legacy ZIP decoding, Smart Extract, and Zip Slip / Zip Bomb security guards.
+- Initial release of `oxidezip-core`, `oxidezip-cli`, and `oxidezip-gui` (12 formats, pure-Rust `.oxz` engine, AES-256, GBK legacy ZIP decoding, Zip Slip / Zip Bomb guards).

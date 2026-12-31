@@ -7,7 +7,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 authors = ["whr-1026"]
@@ -22,6 +22,8 @@ walkdir = "3.1.1"
 encoding_rs = "0.8.44"
 rayon = "1.12.0"
 blake3 = "1.8.9"
+crc32fast = "1.5.6"
+sha2 = "0.11.3"
 flate2 = { version = "1.2.0", default-features = false, features = ["rust_backend"] }
 bzip2 = "0.6.1"
 zstd = { version = "0.14.6", features = ["zstdmt"] }

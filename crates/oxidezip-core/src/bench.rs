@@ -3,13 +3,13 @@
 use crate::error::Result;
 use crate::format::ArchiveFormat;
 use crate::options::{CancelToken, CompressOptions, ExtractOptions};
-use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 /// Measured benchmark result for a single compression format.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BenchResult {
     pub format: ArchiveFormat,
     pub label: String,

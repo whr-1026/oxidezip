@@ -69,36 +69,9 @@ fn map_zip_error(err: ZipError) -> OxideError {
     }
 }
 
-/// Howard Hinnant's civil calendar conversion (days since 1970-01-01 -> Y-M-D).
-fn days_to_ymd(z: i64) -> (i32, u32, u32) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = y + if m <= 2 { 1 } else { 0 };
-    (y as i32, m as u32, d as u32)
-}
-
-/// Howard Hinnant's civil calendar conversion (Y-M-D -> days since 1970-01-01).
-fn ymd_to_days(y: i32, m: u32, d: u32) -> i64 {
-    let y = y as i64 - if m <= 2 { 1 } else { 0 };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = (y - era * 400) as u64;
-    let m = m as u64;
-    let d = d as u64;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe as i64 - 719_468
-}
-
 fn zip_datetime_to_unix(dt: Option<DateTime>) -> Option<i64> {
     let dt = dt?;
-    let days = ymd_to_days(dt.year() as i32, dt.month() as u32, dt.day() as u32);
+    let days = crate::options::ymd_to_days(dt.year() as i32, dt.month() as u32, dt.day() as u32);
     let secs = (dt.hour() as i64) * 3600 + (dt.minute() as i64) * 60 + (dt.second() as i64);
     Some(days * 86_400 + secs)
 }
@@ -107,7 +80,7 @@ fn unix_to_zip_datetime(unix: Option<i64>) -> Option<DateTime> {
     let ts = unix?;
     let days = ts.div_euclid(86_400);
     let sod = ts.rem_euclid(86_400);
-    let (year, month, day) = days_to_ymd(days);
+    let (year, month, day) = crate::options::days_to_ymd(days);
     let hour = (sod / 3600) as u8;
     let minute = ((sod % 3600) / 60) as u8;
     let second = (sod % 60) as u8;

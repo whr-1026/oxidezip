@@ -8,18 +8,23 @@ pub mod codec;
 pub mod error;
 pub mod format;
 pub mod formats;
+pub mod hash;
+pub mod ops;
 pub mod options;
 pub mod security;
 pub mod smart_extract;
+pub mod volume;
 pub mod walk;
 
 pub use bench::{run_benchmark, BenchResult};
 pub use error::{OxideError, Result};
 pub use format::ArchiveFormat;
+pub use hash::{compute_file_hashes, FileHashes};
+pub use ops::{add_entries, convert_archive, delete_entries, extract_entries};
 pub use options::{
-    effective_threads, format_bytes, ArchiveEntry, ArchiveInfo, CancelToken, CompressOptions,
-    ExtractOptions, OperationSummary, OverwritePolicy, ProgressCallback, ProgressEvent, TestResult,
-    ZipMethod, DEFAULT_MAX_ENTRIES, DEFAULT_MAX_EXTRACT_SIZE,
+    effective_threads, format_bytes, format_unix_timestamp, ArchiveEntry, ArchiveInfo, CancelToken,
+    CompressOptions, ExtractOptions, OperationSummary, OverwritePolicy, ProgressCallback,
+    ProgressEvent, TestResult, ZipMethod, DEFAULT_MAX_ENTRIES, DEFAULT_MAX_EXTRACT_SIZE,
 };
 pub use security::{default_extract_dir, fallback_user_dir, strip_verbatim_prefix};
 use security::{
@@ -29,6 +34,10 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+pub use volume::{
+    detect_volume_set, join_volumes, resolve_volume_to_temp, split_file, volume_base_path,
+    MIN_VOLUME_SIZE,
+};
 
 /// Detect the archive format of an existing file using magic bytes and extension fallback.
 pub fn detect_format(path: &Path) -> Result<ArchiveFormat> {
@@ -52,7 +61,7 @@ pub fn compress(
         .or_else(|| ArchiveFormat::from_path(output))
         .ok_or_else(|| OxideError::UnsupportedFormat(output.display().to_string()))?;
 
-    match format {
+    let mut summary = match format {
         ArchiveFormat::Zip => formats::zip_fmt::compress(inputs, output, options, progress, cancel),
         ArchiveFormat::SevenZ => {
             formats::sevenz_fmt::compress(inputs, output, options, progress, cancel)
@@ -68,7 +77,18 @@ pub fn compress(
         ArchiveFormat::Gz | ArchiveFormat::Zst | ArchiveFormat::Xz | ArchiveFormat::Bz2 => {
             formats::single_fmt::compress(format, inputs, output, options, progress, cancel)
         }
+    }?;
+
+    if let Some(vol_size) = options.volume_size {
+        if vol_size > 0 && summary.bytes_out > vol_size {
+            let parts = split_file(output, vol_size, true)?;
+            if let Some(first) = parts.first() {
+                summary.output_path = first.display().to_string();
+            }
+        }
     }
+
+    Ok(summary)
 }
 
 /// List all entries inside an archive without extracting them to disk.

@@ -7,12 +7,18 @@ authors.workspace = true
 repository.workspace = true
 description = "Core compression, decompression, security, and pure-Rust OXZ engine for OxideZip"
 
+[features]
+default = ["serde"]
+serde = ["dep:serde"]
+
 [dependencies]
 thiserror.workspace = true
-serde.workspace = true
+serde = { workspace = true, optional = true }
 walkdir.workspace = true
 rayon.workspace = true
 blake3.workspace = true
+crc32fast.workspace = true
+sha2.workspace = true
 flate2.workspace = true
 bzip2.workspace = true
 zstd.workspace = true

@@ -55,8 +55,8 @@ fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("OxideZip")
-            .with_inner_size([820.0, 560.0])
-            .with_min_inner_size([620.0, 420.0])
+            .with_inner_size([900.0, 580.0])
+            .with_min_inner_size([680.0, 440.0])
             .with_drag_and_drop(true)
             .with_icon(icon),
         ..Default::default()

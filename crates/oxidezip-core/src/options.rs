@@ -1,6 +1,5 @@
 use crate::error::{OxideError, Result};
 use crate::format::ArchiveFormat;
-use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -10,8 +9,9 @@ pub const DEFAULT_MAX_EXTRACT_SIZE: u64 = 16 * 1024 * 1024 * 1024;
 pub const DEFAULT_MAX_ENTRIES: usize = 1_000_000;
 
 /// Behavior when extracting a file whose destination path already exists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
 pub enum OverwritePolicy {
     #[default]
     Overwrite,
@@ -21,8 +21,9 @@ pub enum OverwritePolicy {
 }
 
 /// Optional compression method override for ZIP archives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
 pub enum ZipMethod {
     Stored,
     #[default]
@@ -49,6 +50,8 @@ pub struct CompressOptions {
     pub follow_symlinks: bool,
     /// Compression codec for ZIP archives.
     pub zip_method: ZipMethod,
+    /// Optional split volume size in bytes (creates `.001`, `.002`, ...).
+    pub volume_size: Option<u64>,
 }
 
 impl Default for CompressOptions {
@@ -62,6 +65,7 @@ impl Default for CompressOptions {
             preserve_root_dir: true,
             follow_symlinks: false,
             zip_method: ZipMethod::Deflated,
+            volume_size: None,
         }
     }
 }
@@ -95,7 +99,8 @@ impl Default for ExtractOptions {
 }
 
 /// Metadata for a single entry inside an archive.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ArchiveEntry {
     pub path: String,
     pub is_dir: bool,
@@ -118,7 +123,8 @@ impl ArchiveEntry {
 }
 
 /// High-level summary of an archive file.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ArchiveInfo {
     pub format: ArchiveFormat,
     pub format_name: String,
@@ -133,7 +139,8 @@ pub struct ArchiveInfo {
 }
 
 /// Summary returned after a successful integrity test.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TestResult {
     pub format: ArchiveFormat,
     pub entries_tested: usize,
@@ -142,7 +149,8 @@ pub struct TestResult {
 }
 
 /// Summary returned after a compression or extraction operation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct OperationSummary {
     pub format: ArchiveFormat,
     pub entries_processed: usize,
@@ -222,7 +230,47 @@ pub fn clamp_level(level: u8) -> u8 {
     level.min(9)
 }
 
-/// Format a byte count into a human-readable string (e.g. `12.4 MiB`).
+/// Howard Hinnant's civil calendar conversion (days since 1970-01-01 -> Y-M-D).
+pub fn days_to_ymd(z: i64) -> (i32, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + if m <= 2 { 1 } else { 0 };
+    (y as i32, m as u32, d as u32)
+}
+
+/// Howard Hinnant's civil calendar conversion (Y-M-D -> days since 1970-01-01).
+pub fn ymd_to_days(y: i32, m: u32, d: u32) -> i64 {
+    let y = y as i64 - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = m as u64;
+    let d = d as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+/// Format an optional Unix timestamp (UTC) as compact `YYYY-MM-DD HH:MM`.
+pub fn format_unix_timestamp(ts: Option<i64>) -> String {
+    let Some(t) = ts else {
+        return "—".to_string();
+    };
+    let days = t.div_euclid(86_400);
+    let sod = t.rem_euclid(86_400);
+    let (y, m, d) = days_to_ymd(days);
+    let hour = sod / 3600;
+    let minute = (sod % 3600) / 60;
+    format!("{y:04}-{m:02}-{d:02} {hour:02}:{minute:02}")
+}
+
+/// Format a byte count into a human-readable string (e.g. `12.40 MiB`).
 pub fn format_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     if bytes < 1024 {

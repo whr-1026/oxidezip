@@ -1,7 +1,8 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use indicatif::{ProgressBar, ProgressStyle};
 use oxidezip_core::{
-    archive_info, compress, extract, format_bytes, list, read_entry_bytes, run_benchmark,
+    add_entries, archive_info, compress, compute_file_hashes, convert_archive, delete_entries,
+    extract, format_bytes, join_volumes, list, read_entry_bytes, run_benchmark, split_file,
     test_archive, ArchiveFormat, CancelToken, CompressOptions, ExtractOptions, OverwritePolicy,
     ProgressCallback, ZipMethod, DEFAULT_MAX_EXTRACT_SIZE,
 };
@@ -90,6 +91,9 @@ enum Commands {
         /// Do not include the root directory name itself when archiving a folder
         #[arg(long)]
         no_root_dir: bool,
+        /// Split output archive into volumes of N MiB (.001, .002, ...)
+        #[arg(long)]
+        split_mb: Option<u64>,
         /// Emit structured JSON output
         #[arg(long)]
         json: bool,
@@ -179,6 +183,67 @@ enum Commands {
 
     /// Display all supported compression & archive formats
     Formats,
+
+    /// Compute CRC32, SHA-256, and BLAKE3 hashes for a file
+    Hash {
+        file: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Split a file into numbered volumes (.001, .002, ...)
+    Split {
+        file: PathBuf,
+        /// Volume size in MiB (minimum 1 MiB)
+        #[arg(long)]
+        size_mb: u64,
+        /// Remove the original unsplit file after splitting
+        #[arg(long)]
+        remove_original: bool,
+    },
+
+    /// Join split volumes (.001, .002, ...) back into a single file
+    Join {
+        first_volume: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+
+    /// Append files or folders into an existing archive
+    Add {
+        archive: PathBuf,
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        #[arg(long, default_value = "")]
+        subdir: String,
+        #[arg(short, long)]
+        password: Option<String>,
+        #[arg(short, long, default_value_t = 6)]
+        level: u8,
+    },
+
+    /// Delete one or more entries from an existing archive
+    Delete {
+        archive: PathBuf,
+        #[arg(required = true)]
+        entries: Vec<String>,
+        #[arg(short, long)]
+        password: Option<String>,
+    },
+
+    /// Convert an archive from one format to another
+    Convert {
+        source: PathBuf,
+        output: PathBuf,
+        #[arg(short, long)]
+        format: Option<String>,
+        #[arg(short, long, default_value_t = 6)]
+        level: u8,
+        #[arg(short, long)]
+        password: Option<String>,
+        #[arg(long)]
+        src_password: Option<String>,
+    },
 }
 
 #[derive(Serialize)]
@@ -232,6 +297,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             exclude,
             zip_method,
             no_root_dir,
+            split_mb,
             json,
         } => {
             let parsed_fmt = match format {
@@ -250,6 +316,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 preserve_root_dir: !no_root_dir,
                 follow_symlinks: false,
                 zip_method: zip_method.into(),
+                volume_size: split_mb.map(|mb| mb.saturating_mul(1024 * 1024)),
             };
             let (pb, cb) = make_progress(!json);
             let summary = compress(&inputs, &output, &opts, cb, &cancel)?;
@@ -477,6 +544,113 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     r.name
                 );
             }
+        }
+
+        Commands::Hash { file, json } => {
+            let h = compute_file_hashes(&file, None, &cancel)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&h)?);
+            } else {
+                println!("File   : {}", file.display());
+                println!("Size   : {}", format_bytes(h.file_size));
+                println!("CRC32  : {}", h.crc32);
+                println!("SHA256 : {}", h.sha256);
+                println!("BLAKE3 : {}", h.blake3);
+            }
+        }
+
+        Commands::Split {
+            file,
+            size_mb,
+            remove_original,
+        } => {
+            let bytes = size_mb.max(1).saturating_mul(1024 * 1024);
+            let parts = split_file(&file, bytes, remove_original)?;
+            println!("Split into {} volume(s):", parts.len());
+            for p in parts {
+                println!("  {}", p.display());
+            }
+        }
+
+        Commands::Join {
+            first_volume,
+            output,
+        } => {
+            let total = join_volumes(&first_volume, &output, &cancel)?;
+            println!("Joined -> {} ({})", output.display(), format_bytes(total));
+        }
+
+        Commands::Add {
+            archive,
+            inputs,
+            subdir,
+            password,
+            level,
+        } => {
+            let opts = CompressOptions {
+                level,
+                password,
+                ..Default::default()
+            };
+            let sum = add_entries(&archive, &inputs, &subdir, &opts, None, &cancel)?;
+            println!(
+                "Updated {} ({} entries, {})",
+                sum.output_path,
+                sum.entries_processed,
+                format_bytes(sum.bytes_out)
+            );
+        }
+
+        Commands::Delete {
+            archive,
+            entries,
+            password,
+        } => {
+            let sum = delete_entries(&archive, &entries, password.as_deref(), &cancel)?;
+            println!(
+                "Deleted {} item(s) from {} (new size {})",
+                sum.entries_processed,
+                sum.output_path,
+                format_bytes(sum.bytes_out)
+            );
+        }
+
+        Commands::Convert {
+            source,
+            output,
+            format,
+            level,
+            password,
+            src_password,
+        } => {
+            let parsed_fmt = match format {
+                Some(ref name) => Some(
+                    ArchiveFormat::from_name(name)
+                        .ok_or_else(|| format!("Unknown format: {name}"))?,
+                ),
+                None => None,
+            };
+            let opts = CompressOptions {
+                format: parsed_fmt,
+                level,
+                password,
+                ..Default::default()
+            };
+            let sum = convert_archive(
+                &source,
+                &output,
+                src_password.as_deref(),
+                &opts,
+                None,
+                &cancel,
+            )?;
+            println!(
+                "Converted {} -> {} ({}, {} ms)",
+                source.display(),
+                sum.output_path,
+                format_bytes(sum.bytes_out),
+                sum.elapsed_ms
+            );
         }
     }
 

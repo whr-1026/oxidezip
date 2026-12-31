@@ -5,14 +5,14 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Lightweight minimalist desktop GUI archiver for OxideZip"
+description = "Utilitarian minimalist desktop GUI archiver for OxideZip"
 
 [[bin]]
 name = "oxidezip-gui"
 path = "src/main.rs"
 
 [dependencies]
-oxidezip-core.workspace = true
+oxidezip-core = { path = "../oxidezip-core", default-features = false }
 eframe.workspace = true
 egui.workspace = true
 rfd.workspace = true

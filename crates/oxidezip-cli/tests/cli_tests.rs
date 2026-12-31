@@ -102,4 +102,58 @@ fn cli_full_workflow_and_json_output() {
     assert!(fmt_out.status.success());
     let fmt_str = String::from_utf8_lossy(&fmt_out.stdout);
     assert!(fmt_str.contains("OXZ") && fmt_str.contains("TAR.ZST"));
+
+    // 8. Hash JSON output
+    let hash_out = bin()
+        .args(["hash", f1.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(hash_out.status.success());
+    let hv: serde_json::Value = serde_json::from_slice(&hash_out.stdout).unwrap();
+    assert_eq!(hv["crc32"].as_str().unwrap().len(), 8);
+    assert_eq!(hv["sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(hv["blake3"].as_str().unwrap().len(), 64);
+
+    // 9. Add, Delete, Convert
+    let f3 = tmp.path().join("gamma.txt");
+    fs::write(&f3, "gamma data").unwrap();
+    let add_out = bin()
+        .args(["add", oxz.to_str().unwrap(), f3.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        add_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add_out.stderr)
+    );
+
+    let del_out = bin()
+        .args(["delete", oxz.to_str().unwrap(), "beta.txt"])
+        .output()
+        .unwrap();
+    assert!(
+        del_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&del_out.stderr)
+    );
+
+    let cvt_zip = tmp.path().join("converted.zip");
+    let cvt_out = bin()
+        .args(["convert", oxz.to_str().unwrap(), cvt_zip.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        cvt_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cvt_out.stderr)
+    );
+
+    let cvt_list = bin()
+        .args(["l", cvt_zip.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    let cvt_entries: Vec<serde_json::Value> = serde_json::from_slice(&cvt_list.stdout).unwrap();
+    assert!(cvt_entries.iter().any(|e| e["path"] == "alpha.txt"));
+    assert!(cvt_entries.iter().any(|e| e["path"] == "gamma.txt"));
+    assert!(!cvt_entries.iter().any(|e| e["path"] == "beta.txt"));
 }

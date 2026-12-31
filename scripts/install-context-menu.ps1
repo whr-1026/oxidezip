@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 
 $extensions = @(
     '.zip', '.7z', '.oxz', '.tar', '.gz', '.tgz', '.zst', '.tzst',
-    '.xz', '.txz', '.bz2', '.tbz2', '.cbz', '.whl', '.jar'
+    '.xz', '.txz', '.bz2', '.tbz2', '.cbz', '.whl', '.jar', '.001'
 )
 
 $progId = 'OxideZip.Archive'
