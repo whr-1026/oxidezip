@@ -1,0 +1,251 @@
+use crate::error::{OxideError, Result};
+use crate::options::{CancelToken, OverwritePolicy};
+use std::io::{self, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+/// Normalize an archive entry path to forward slashes and strip redundant `./`.
+pub fn normalize_entry_path(raw: &str) -> String {
+    let mut s = raw.replace('\\', "/");
+    while s.starts_with("./") {
+        s = s[2..].to_string();
+    }
+    s.trim_end_matches('/').to_string()
+}
+
+/// Strictly validate and sanitize an archive entry path to prevent Zip Slip attacks.
+///
+/// Rejects NUL bytes, Windows drive prefixes, rooted paths, and `..` parent traversal.
+pub fn sanitize_archive_path(raw: &str) -> Result<PathBuf> {
+    if raw.contains('\0') {
+        return Err(OxideError::PathTraversal(raw.to_string()));
+    }
+
+    let replaced = raw.replace('\\', "/");
+    // Reject obvious Windows drive letters like `C:/foo` or `C:foo` even on Unix hosts.
+    let bytes = replaced.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(OxideError::PathTraversal(raw.to_string()));
+    }
+    if replaced.starts_with('/') {
+        return Err(OxideError::PathTraversal(raw.to_string()));
+    }
+
+    let mut clean = PathBuf::new();
+    for comp in Path::new(&replaced).components() {
+        match comp {
+            Component::Normal(seg) => {
+                if seg.to_string_lossy().contains('\0') {
+                    return Err(OxideError::PathTraversal(raw.to_string()));
+                }
+                clean.push(seg);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(OxideError::PathTraversal(raw.to_string()));
+            }
+        }
+    }
+
+    Ok(clean)
+}
+
+/// Strip `count` leading normal components from a sanitized relative path.
+pub fn strip_leading_components(rel: &Path, count: usize) -> Option<PathBuf> {
+    if count == 0 {
+        return Some(rel.to_path_buf());
+    }
+    let mut parts = rel.components();
+    for _ in 0..count {
+        parts.next()?;
+    }
+    let stripped: PathBuf = parts.collect();
+    if stripped.as_os_str().is_empty() {
+        None
+    } else {
+        Some(stripped)
+    }
+}
+
+/// Join a relative sanitized path onto `root` and ensure no existing ancestor symlink escapes `root`.
+pub fn resolve_safe_destination(root: &Path, rel: &Path) -> Result<PathBuf> {
+    let target = root.join(rel);
+    if !root.exists() {
+        return Ok(target);
+    }
+
+    let canon_root = std::fs::canonicalize(root)?;
+    let mut ancestor = target.as_path();
+    while !ancestor.exists() {
+        match ancestor.parent() {
+            Some(p) => ancestor = p,
+            None => break,
+        }
+    }
+
+    if ancestor.exists() {
+        let canon_ancestor = std::fs::canonicalize(ancestor)?;
+        if !canon_ancestor.starts_with(&canon_root) {
+            return Err(OxideError::PathTraversal(format!(
+                "symlink escape detected for {}",
+                rel.display()
+            )));
+        }
+    }
+
+    Ok(target)
+}
+
+/// Apply the configured overwrite policy to a destination file path.
+/// Returns `Ok(None)` when the file should be skipped.
+pub fn resolve_overwrite_path(path: &Path, policy: OverwritePolicy) -> Result<Option<PathBuf>> {
+    if !path.exists() {
+        return Ok(Some(path.to_path_buf()));
+    }
+    match policy {
+        OverwritePolicy::Overwrite => Ok(Some(path.to_path_buf())),
+        OverwritePolicy::Skip => Ok(None),
+        OverwritePolicy::Fail => Err(OxideError::FileExists(path.to_path_buf())),
+        OverwritePolicy::Rename => {
+            let parent = path.parent().unwrap_or_else(|| Path::new("."));
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let ext = path
+                .extension()
+                .map(|e| format!(".{}", e.to_string_lossy()))
+                .unwrap_or_default();
+            for n in 1..=100_000u32 {
+                let candidate = parent.join(format!("{stem} ({n}){ext}"));
+                if !candidate.exists() {
+                    return Ok(Some(candidate));
+                }
+            }
+            Err(OxideError::FileExists(path.to_path_buf()))
+        }
+    }
+}
+
+/// Shared cumulative extraction byte budget (anti Zip-Bomb guard).
+#[derive(Debug, Clone)]
+pub struct BudgetTracker {
+    limit: u64,
+    used: Arc<AtomicU64>,
+}
+
+impl BudgetTracker {
+    pub fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            used: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub fn consume(&self, amount: u64) -> Result<u64> {
+        loop {
+            let current = self.used.load(Ordering::Relaxed);
+            let next = current.saturating_add(amount);
+            if next > self.limit {
+                return Err(OxideError::ZipBombDetected {
+                    limit: self.limit,
+                    attempted: next,
+                });
+            }
+            if self
+                .used
+                .compare_exchange_weak(current, next, Ordering::SeqCst, Ordering::Relaxed)
+                .is_ok()
+            {
+                return Ok(next);
+            }
+        }
+    }
+
+    pub fn total_used(&self) -> u64 {
+        self.used.load(Ordering::Relaxed)
+    }
+
+    pub fn limit(&self) -> u64 {
+        self.limit
+    }
+}
+
+/// Writer wrapper that enforces the global Zip-Bomb byte limit and cooperative cancellation.
+pub struct LimitedWriter<W: Write> {
+    inner: W,
+    budget: BudgetTracker,
+    cancel: CancelToken,
+    local_written: u64,
+}
+
+impl<W: Write> LimitedWriter<W> {
+    pub fn new(inner: W, budget: BudgetTracker, cancel: CancelToken) -> Self {
+        Self {
+            inner,
+            budget,
+            cancel,
+            local_written: 0,
+        }
+    }
+
+    pub fn bytes_written(&self) -> u64 {
+        self.local_written
+    }
+
+    pub fn into_inner(self) -> W {
+        self.inner
+    }
+}
+
+impl<W: Write> Write for LimitedWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.cancel.is_cancelled() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                OxideError::Cancelled,
+            ));
+        }
+        self.budget
+            .consume(buf.len() as u64)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let n = self.inner.write(buf)?;
+        self.local_written = self.local_written.saturating_add(n as u64);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Convert an `io::Error` wrapping an `OxideError` back into the strongly typed `OxideError`.
+pub fn unwrap_io_oxide_error(err: io::Error) -> OxideError {
+    if let Some(inner) = err.get_ref().and_then(|e| e.downcast_ref::<OxideError>()) {
+        match inner {
+            OxideError::Cancelled => return OxideError::Cancelled,
+            OxideError::ZipBombDetected { limit, attempted } => {
+                return OxideError::ZipBombDetected {
+                    limit: *limit,
+                    attempted: *attempted,
+                };
+            }
+            OxideError::PathTraversal(p) => return OxideError::PathTraversal(p.clone()),
+            _ => {}
+        }
+    }
+    OxideError::Io(err)
+}
+
+/// Copy from `reader` to `writer` while enforcing budget and cancellation limits.
+pub fn copy_limited<R: io::Read + ?Sized, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    budget: &BudgetTracker,
+    cancel: &CancelToken,
+) -> Result<u64> {
+    let mut limited = LimitedWriter::new(writer, budget.clone(), cancel.clone());
+    io::copy(reader, &mut limited).map_err(unwrap_io_oxide_error)?;
+    Ok(limited.bytes_written())
+}

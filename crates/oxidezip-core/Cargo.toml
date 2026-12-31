@@ -1,0 +1,28 @@
+[package]
+name = "oxidezip-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Core compression, decompression, security, and pure-Rust OXZ engine for OxideZip"
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+chrono.workspace = true
+walkdir.workspace = true
+globset.workspace = true
+encoding_rs.workspace = true
+rayon.workspace = true
+blake3.workspace = true
+flate2.workspace = true
+bzip2.workspace = true
+zstd.workspace = true
+lzma-rust2.workspace = true
+tar.workspace = true
+zip.workspace = true
+sevenz-rust2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
