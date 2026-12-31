@@ -2,6 +2,22 @@
 
 All notable changes to OxideZip are documented in this file.
 
+## [0.5.0] - 2026-12-31
+
+### Added — Dual Mode (Customer Default + Developer Mode)
+- **Zero-dependency persistent settings (`config.rs`)**: stores `mode`, `dark_theme`, `open_folder_after_extract`, `smart_extract_default`, and `auto_store_incompressible` in `%APPDATA%\OxideZip\settings.ini`. Defaults safely to **Customer Mode** + neutral **Light** theme.
+- **Customer Mode (default, plain-language & minimal)**:
+  - Clean 4-button toolbar (`打开` / `压缩` / `解压` / `一键解压`) + right-aligned `设置`.
+  - Friendly welcome workspace with prominent `打开压缩包` & `压缩文件 / 文件夹` buttons.
+  - 3-column table (`名称` / `大小` / `修改时间`) with `[文件夹]` / `[文件]` labels; double-click opens files with OS default app (dangerous executables still blocked).
+  - Simplified Compress dialog with 3 plain presets (`推荐（通用 .zip）`, `体积更小（.7z）`, `仅打包（不压缩）`) and collapsible password option.
+  - Simplified Extract dialog hiding overwrite-policy jargon; drag-dropping non-archive files always opens Compress (never silently mutates an open archive).
+- **Developer Mode (switchable in Settings)**:
+  - Unlocks full pro toolbar (`追加`, `智能解压`, `测试`, `删除`, `转换`, `信息/哈希`, `测速`), 6-column technical table, 12-format/thread/split/exclude compression options, overwrite-policy selector, `F3` text/Hex preview on double-click, drag-drop append, and **built-in 7-format Benchmark dialog (`测速`)**.
+- **Session CLI overrides**: added `--mode customer` / `--customer` and `--mode developer` / `--dev` flags to `oxidezip-gui.exe` (without overwriting saved user preference).
+- **Settings dialog & status bar indicator**: accessible in both modes; clickable `客户模式` / `开发模式` label in the bottom-right corner opens Settings immediately.
+- **Size gate kept strictly `< 5 MB`**: `oxidezip-gui.exe` = **`4.69 MiB (4,913,152 B)`** (`86,848 B` headroom under `5,000,000 B`).
+
 ## [0.4.0] - 2026-12-31
 
 ### Performance & Competitive Advantages

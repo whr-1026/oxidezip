@@ -3,9 +3,9 @@
 use oxidezip_core::{
     add_entries, archive_info, compress, compute_file_hashes, convert_archive, default_extract_dir,
     delete_entries, extract, extract_entries, extract_single_entry, list, read_entry_bytes,
-    resolve_volume_to_temp, test_archive, ArchiveEntry, ArchiveInfo, CancelToken, CompressOptions,
-    ExtractOptions, FileHashes, OperationSummary, OverwritePolicy, OxideError, ProgressCallback,
-    ProgressEvent, TestResult,
+    resolve_volume_to_temp, run_benchmark, test_archive, ArchiveEntry, ArchiveInfo, BenchResult,
+    CancelToken, CompressOptions, ExtractOptions, FileHashes, OperationSummary, OverwritePolicy,
+    OxideError, ProgressCallback, ProgressEvent, TestResult,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
@@ -53,6 +53,7 @@ pub enum WorkerEvent {
         truncated: bool,
     },
     HashComputed(FileHashes),
+    BenchFinished(Vec<BenchResult>),
     PasswordNeeded {
         pending_action: PendingPasswordAction,
         wrong_password: bool,
@@ -521,6 +522,21 @@ fn is_dangerous_executable(entry_path: &str) -> bool {
             | "lnk"
             | "dll"
             | "sys"
+    )
+}
+
+pub fn start_benchmark(ctx: egui::Context) -> JobHandle {
+    spawn_job(
+        ctx,
+        "正在运行内置基准测速...".to_string(),
+        move |tx, _, cancel| match run_benchmark(None, 6, 0, &cancel) {
+            Ok(results) => {
+                let _ = tx.send(WorkerEvent::BenchFinished(results));
+            }
+            Err(e) => {
+                let _ = tx.send(WorkerEvent::Error(format!("测速失败: {e}")));
+            }
+        },
     )
 }
 
