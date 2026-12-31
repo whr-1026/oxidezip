@@ -5,6 +5,7 @@ mod config;
 mod icon;
 mod theme;
 mod tree;
+mod widgets;
 mod worker;
 
 use app::OxideZipApp;
@@ -60,10 +61,17 @@ enum HeadlessAction {
     QuickCompress(ArchiveFormat, Vec<PathBuf>),
 }
 
-fn parse_args() -> (Option<HeadlessAction>, Vec<PathBuf>, bool, Option<AppMode>) {
+fn parse_args() -> (
+    Option<HeadlessAction>,
+    Vec<PathBuf>,
+    bool,
+    Option<AppMode>,
+    Option<bool>,
+) {
     let mut no_reveal = false;
     let mut mode: Option<&'static str> = None;
     let mut mode_override: Option<AppMode> = None;
+    let mut theme_override: Option<bool> = None;
     let mut paths: Vec<PathBuf> = Vec::new();
 
     let mut args = std::env::args_os().skip(1);
@@ -79,6 +87,15 @@ fn parse_args() -> (Option<HeadlessAction>, Vec<PathBuf>, bool, Option<AppMode>)
             "--mode" => {
                 if let Some(val) = args.next() {
                     mode_override = AppMode::parse(&val.to_string_lossy());
+                }
+            }
+            "--theme" => {
+                if let Some(val) = args.next() {
+                    match val.to_string_lossy().to_ascii_lowercase().as_str() {
+                        "dark" => theme_override = Some(true),
+                        "light" => theme_override = Some(false),
+                        _ => {}
+                    }
                 }
             }
             _ => paths.push(strip_verbatim_prefix(&PathBuf::from(raw))),
@@ -99,7 +116,7 @@ fn parse_args() -> (Option<HeadlessAction>, Vec<PathBuf>, bool, Option<AppMode>)
         )),
         _ => None,
     };
-    (action, paths, no_reveal, mode_override)
+    (action, paths, no_reveal, mode_override, theme_override)
 }
 
 fn unique_archive_path(parent: &Path, stem: &str, ext: &str) -> PathBuf {
@@ -250,7 +267,7 @@ fn run_headless(action: HeadlessAction, no_reveal: bool) -> Option<(Vec<PathBuf>
 }
 
 fn main() -> eframe::Result<()> {
-    let (headless, parsed_paths, no_reveal, mode_override) = parse_args();
+    let (headless, parsed_paths, no_reveal, mode_override, theme_override) = parse_args();
     let (startup_paths, startup_notice) = if let Some(action) = headless {
         match run_headless(action, no_reveal) {
             None => return Ok(()),
@@ -264,7 +281,9 @@ fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("OxideZip")
-            .with_inner_size([900.0, 580.0])
+            .with_decorations(false)
+            .with_transparent(false)
+            .with_inner_size([920.0, 590.0])
             .with_min_inner_size([680.0, 440.0])
             .with_drag_and_drop(true)
             .with_icon(icon),
@@ -281,6 +300,7 @@ fn main() -> eframe::Result<()> {
                 startup_paths,
                 startup_notice,
                 mode_override,
+                theme_override,
             )))
         }),
     )

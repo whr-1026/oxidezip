@@ -1,19 +1,24 @@
-//! Dual-mode desktop archiver for OxideZip:
+//! Tactile dual-mode desktop archiver for OxideZip:
+//! - Custom borderless chrome with smooth animated rounded-pill hover feedback & crimson close pill.
 //! - Customer Mode (default): clean, plain-language UI for everyday users.
-//! - Developer Mode (switchable in Settings): full pro archiver toolkit (NanaZip / 7-Zip style).
+//! - Developer Mode (switchable via top `客户 | 开发` pill or Settings): full pro toolkit.
 
 use crate::config::{AppConfig, AppMode};
 use crate::theme::Palette;
 use crate::tree::{build_rows, SortColumn};
+use crate::widgets::{
+    danger_button, draw_icon, ghost_button, handle_window_resize, icon_button, lerp_color,
+    primary_button, secondary_button, segmented_mode_pill, show_modal, IconKind,
+};
 use crate::worker::{
     start_add_entries, start_batch_extract, start_benchmark, start_compress, start_convert,
     start_delete_entries, start_extract, start_hash, start_open, start_open_with_system,
     start_preview, start_test, JobHandle, PendingPasswordAction, WorkerEvent,
 };
 use egui::{
-    Align, Align2, Button, CentralPanel, Color32, ComboBox, CornerRadius, Frame, Key, Layout,
-    Margin, Modifiers, Panel, ProgressBar, RichText, ScrollArea, Sense, Stroke, TextEdit, Vec2,
-    ViewportCommand, Window,
+    Align, Align2, CentralPanel, Color32, ComboBox, CornerRadius, CursorIcon, FontId, Frame, Key,
+    Layout, Margin, Modifiers, Panel, Pos2, ProgressBar, Rect, RichText, ScrollArea, Sense, Stroke,
+    StrokeKind, TextEdit, Vec2, ViewportCommand,
 };
 use oxidezip_core::{
     default_extract_dir, detect_volume_set, fallback_user_dir, format_bytes, format_unix_timestamp,
@@ -41,6 +46,7 @@ enum SimplePreset {
 pub struct OxideZipApp {
     config: AppConfig,
     mode_override: Option<AppMode>,
+    theme_override: Option<bool>,
     palette: Palette,
     recent: Vec<PathBuf>,
 
@@ -144,9 +150,11 @@ impl OxideZipApp {
         startup_paths: Vec<PathBuf>,
         startup_notice: Option<String>,
         mode_override: Option<AppMode>,
+        theme_override: Option<bool>,
     ) -> Self {
         let config = AppConfig::load();
-        let palette = if config.dark_theme {
+        let is_dark = theme_override.unwrap_or(config.dark_theme);
+        let palette = if is_dark {
             Palette::dark()
         } else {
             Palette::light()
@@ -160,6 +168,7 @@ impl OxideZipApp {
         let mut app = Self {
             config,
             mode_override,
+            theme_override,
             palette,
             recent: Vec::new(),
             display_archive: None,
@@ -249,13 +258,42 @@ impl OxideZipApp {
         self.mode_override.unwrap_or(self.config.mode)
     }
 
+    fn effective_dark(&self) -> bool {
+        self.theme_override.unwrap_or(self.config.dark_theme)
+    }
+
     fn is_dev(&self) -> bool {
         self.effective_mode() == AppMode::Developer
     }
 
-    fn update_window_title(&self, ctx: &egui::Context) {
+    fn set_mode(&mut self, ctx: &egui::Context, mode: AppMode) {
+        self.mode_override = None;
+        self.config.mode = mode;
+        self.config.save();
+        self.update_window_title(ctx);
+        if self.display_archive.is_some() {
+            let msg = self.open_status_summary();
+            self.set_status(msg, false);
+        } else {
+            self.set_status(format!("已切换到{}", mode.label()), false);
+        }
+    }
+
+    fn set_dark_theme(&mut self, ctx: &egui::Context, dark: bool) {
+        self.theme_override = None;
+        self.config.dark_theme = dark;
+        self.config.save();
+        self.palette = if dark {
+            Palette::dark()
+        } else {
+            Palette::light()
+        };
+        self.palette.apply(ctx);
+    }
+
+    fn window_title_text(&self) -> String {
         let suffix = if self.is_dev() { " [开发模式]" } else { "" };
-        let title = match self
+        match self
             .display_archive
             .as_ref()
             .and_then(|d| d.file_name())
@@ -263,8 +301,11 @@ impl OxideZipApp {
         {
             Some(name) => format!("{name} - OxideZip{suffix}"),
             None => format!("OxideZip{suffix}"),
-        };
-        ctx.send_viewport_cmd(ViewportCommand::Title(title));
+        }
+    }
+
+    fn update_window_title(&self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(ViewportCommand::Title(self.window_title_text()));
     }
 
     fn set_status(&mut self, msg: impl Into<String>, is_error: bool) {
@@ -904,6 +945,172 @@ impl OxideZipApp {
         self.selected.clear();
     }
 
+    /// Custom borderless 38px titlebar matching Image 2: segmented mode pill, tactile icon buttons,
+    /// double-click maximize, drag-to-move, and vivid crimson rounded-pill close hover.
+    fn render_title_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let p = self.palette;
+        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let title_text = self.window_title_text();
+        let cur_mode = self.effective_mode();
+        let is_dark = self.effective_dark();
+
+        Panel::top("custom_titlebar")
+            .exact_size(38.0)
+            .frame(
+                Frame::new()
+                    .fill(p.bg_chrome)
+                    .inner_margin(Margin::symmetric(10, 4)),
+            )
+            .show(ui, |ui| {
+                let bar_rect = ui.max_rect();
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+
+                    // Logo + window title (draggable area on the left)
+                    let (logo_rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                    draw_icon(
+                        ui.painter(),
+                        IconKind::Logo,
+                        logo_rect.center(),
+                        18.0,
+                        p.accent,
+                    );
+                    ui.label(
+                        RichText::new(&title_text)
+                            .size(12.5)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+
+                    // Right-side tactile controls (Image 2 style)
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+
+                        if icon_button(
+                            ui,
+                            "win_close",
+                            p,
+                            IconKind::WinClose,
+                            Vec2::new(34.0, 28.0),
+                            true,
+                            "关闭",
+                        )
+                        .clicked()
+                        {
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+
+                        if icon_button(
+                            ui,
+                            "win_max",
+                            p,
+                            if is_max {
+                                IconKind::WinRestore
+                            } else {
+                                IconKind::WinMax
+                            },
+                            Vec2::new(32.0, 28.0),
+                            false,
+                            if is_max { "还原" } else { "最大化" },
+                        )
+                        .clicked()
+                        {
+                            ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                        }
+
+                        if icon_button(
+                            ui,
+                            "win_min",
+                            p,
+                            IconKind::WinMin,
+                            Vec2::new(32.0, 28.0),
+                            false,
+                            "最小化",
+                        )
+                        .clicked()
+                        {
+                            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                        }
+
+                        ui.add_space(4.0);
+                        let sep_x = ui.cursor().left();
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(sep_x, bar_rect.center().y - 8.0),
+                                Pos2::new(sep_x, bar_rect.center().y + 8.0),
+                            ],
+                            Stroke::new(1.0, p.border),
+                        );
+                        ui.add_space(4.0);
+
+                        if icon_button(
+                            ui,
+                            "tb_settings",
+                            p,
+                            IconKind::Settings,
+                            Vec2::new(30.0, 28.0),
+                            false,
+                            "设置",
+                        )
+                        .clicked()
+                        {
+                            self.settings_open = true;
+                        }
+
+                        if icon_button(
+                            ui,
+                            "tb_theme",
+                            p,
+                            if is_dark {
+                                IconKind::Sun
+                            } else {
+                                IconKind::Moon
+                            },
+                            Vec2::new(30.0, 28.0),
+                            false,
+                            if is_dark {
+                                "切换到浅色主题"
+                            } else {
+                                "切换到深色主题"
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.set_dark_theme(ctx, !is_dark);
+                        }
+
+                        ui.add_space(2.0);
+                        if let Some(new_mode) = segmented_mode_pill(ui, p, cur_mode) {
+                            self.set_mode(ctx, new_mode);
+                        }
+
+                        // Remaining empty span supports dragging the frameless window & double-click maximize
+                        let drag_w = ui.available_width().max(0.0);
+                        if drag_w > 4.0 {
+                            let (_, drag_resp) = ui.allocate_exact_size(
+                                Vec2::new(drag_w, 28.0),
+                                Sense::click_and_drag(),
+                            );
+                            if drag_resp.double_clicked() {
+                                ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                            } else if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                            }
+                        }
+                    });
+                });
+
+                // Subtle bottom hairline
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(bar_rect.left(), bar_rect.bottom()),
+                        Pos2::new(bar_rect.right(), bar_rect.bottom()),
+                    ],
+                    Stroke::new(1.0, p.border),
+                );
+            });
+    }
+
     fn render_toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let p = self.palette;
         let is_dev = self.is_dev();
@@ -913,106 +1120,122 @@ impl OxideZipApp {
         let busy = self.job.is_some();
 
         Panel::top("toolbar")
-            .exact_size(40.0)
+            .exact_size(42.0)
             .frame(
                 Frame::new()
                     .fill(p.bg_chrome)
-                    .inner_margin(Margin::symmetric(10, 6))
-                    .stroke(Stroke::new(1.0, p.border)),
+                    .inner_margin(Margin::symmetric(10, 6)),
             )
             .show(ui, |ui| {
+                let r = ui.max_rect();
                 ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let tb_btn = |ui: &mut egui::Ui, en: bool, txt: &str| {
-                        ui.add_enabled(
-                            en,
-                            Button::new(RichText::new(txt).size(12.5))
-                                .min_size(Vec2::new(0.0, 27.0)),
-                        )
-                        .clicked()
-                    };
+                    ui.spacing_mut().item_spacing.x = 4.0;
 
                     if !is_dev {
-                        // Customer Mode: minimal, plain-language 4-button bar + Settings
-                        if tb_btn(ui, !busy, "打开") {
+                        if ghost_button(ui, "act_open", p, Some(IconKind::Open), "打开", !busy)
+                            .clicked()
+                        {
                             self.pick_open_archive(ctx);
                         }
-                        if tb_btn(ui, !busy, "压缩") {
+                        if ghost_button(ui, "act_comp", p, Some(IconKind::Compress), "压缩", !busy)
+                            .clicked()
+                        {
                             self.comp_open = true;
                         }
-                        ui.separator();
-                        let ext_btn = ui.add_enabled(
+                        ui.add_space(4.0);
+                        if primary_button(
+                            ui,
+                            "act_ext",
+                            p,
+                            Some(IconKind::Extract),
+                            if has_sel { "解压选中" } else { "解压" },
+                            Vec2::new(76.0, 28.0),
                             has_arc && !busy,
-                            Button::new(
-                                RichText::new(if has_sel { "解压选中" } else { "解压" })
-                                    .size(12.5)
-                                    .color(if has_arc {
-                                        Color32::WHITE
-                                    } else {
-                                        p.text_muted
-                                    }),
-                            )
-                            .fill(if has_arc { p.accent } else { p.bg_chrome })
-                            .stroke(if has_arc {
-                                Stroke::NONE
-                            } else {
-                                Stroke::new(1.0, p.border)
-                            })
-                            .min_size(Vec2::new(62.0, 27.0)),
-                        );
-                        if ext_btn.clicked() {
+                        )
+                        .clicked()
+                        {
                             self.open_extract_dialog(has_sel);
                         }
-                        let quick_resp = ui.add_enabled(
+                        if ghost_button(
+                            ui,
+                            "act_smart",
+                            p,
+                            Some(IconKind::Bolt),
+                            "一键解压",
                             has_arc && !busy,
-                            Button::new(RichText::new("一键解压").size(12.5))
-                                .min_size(Vec2::new(72.0, 27.0)),
-                        );
-                        if quick_resp
-                            .on_hover_text("自动解压到压缩包所在位置，文件较多时自动新建文件夹")
-                            .clicked()
+                        )
+                        .on_hover_text("自动解压到压缩包所在位置，文件较多时自动新建文件夹")
+                        .clicked()
                         {
                             self.trigger_smart_extract(ctx);
                         }
                     } else {
-                        // Developer Mode: complete pro toolbar
-                        if tb_btn(ui, !busy, "打开") {
+                        if ghost_button(ui, "dev_open", p, Some(IconKind::Open), "打开", !busy)
+                            .clicked()
+                        {
                             self.pick_open_archive(ctx);
                         }
-                        if tb_btn(ui, !busy, "新建压缩") {
+                        if ghost_button(
+                            ui,
+                            "dev_comp",
+                            p,
+                            Some(IconKind::Compress),
+                            "新建压缩",
+                            !busy,
+                        )
+                        .clicked()
+                        {
                             self.comp_open = true;
                         }
-                        if tb_btn(ui, has_arc && can_mod && !busy, "追加") {
+                        if ghost_button(
+                            ui,
+                            "dev_add",
+                            p,
+                            Some(IconKind::Add),
+                            "追加",
+                            has_arc && can_mod && !busy,
+                        )
+                        .clicked()
+                        {
                             self.trigger_append_files(ctx);
                         }
-                        ui.separator();
-                        let ext_btn = ui.add_enabled(
+                        ui.add_space(4.0);
+                        if primary_button(
+                            ui,
+                            "dev_ext",
+                            p,
+                            Some(IconKind::Extract),
+                            if has_sel { "解压选中" } else { "解压" },
+                            Vec2::new(76.0, 28.0),
                             has_arc && !busy,
-                            Button::new(
-                                RichText::new(if has_sel { "解压选中" } else { "解压" })
-                                    .size(12.5)
-                                    .color(if has_arc {
-                                        Color32::WHITE
-                                    } else {
-                                        p.text_muted
-                                    }),
-                            )
-                            .fill(if has_arc { p.accent } else { p.bg_chrome })
-                            .stroke(if has_arc {
-                                Stroke::NONE
-                            } else {
-                                Stroke::new(1.0, p.border)
-                            })
-                            .min_size(Vec2::new(0.0, 27.0)),
-                        );
-                        if ext_btn.clicked() {
+                        )
+                        .clicked()
+                        {
                             self.open_extract_dialog(has_sel);
                         }
-                        if tb_btn(ui, has_arc && !busy, "智能解压") {
+                        if ghost_button(
+                            ui,
+                            "dev_smart",
+                            p,
+                            Some(IconKind::Bolt),
+                            "智能解压",
+                            has_arc && !busy,
+                        )
+                        .clicked()
+                        {
                             self.trigger_smart_extract(ctx);
                         }
-                        ui.separator();
-                        if tb_btn(ui, has_arc && !busy, "测试") {
+                        ui.add_space(4.0);
+                        if ghost_button(
+                            ui,
+                            "dev_test",
+                            p,
+                            Some(IconKind::Test),
+                            "测试",
+                            has_arc && !busy,
+                        )
+                        .clicked()
+                        {
                             if let Some(arc) = self.backing_archive.clone() {
                                 self.set_status("正在校验完整性...", false);
                                 self.job = Some(start_test(
@@ -1022,35 +1245,57 @@ impl OxideZipApp {
                                 ));
                             }
                         }
-                        if tb_btn(ui, has_arc && can_mod && has_sel && !busy, "删除") {
+                        if danger_button(
+                            ui,
+                            "dev_del",
+                            p,
+                            Some(IconKind::Trash),
+                            "删除",
+                            has_arc && can_mod && has_sel && !busy,
+                            false,
+                        )
+                        .clicked()
+                        {
                             self.del_open = true;
                         }
-                        if tb_btn(ui, has_arc && !busy, "转换") {
+                        if ghost_button(
+                            ui,
+                            "dev_cvt",
+                            p,
+                            Some(IconKind::Convert),
+                            "转换",
+                            has_arc && !busy,
+                        )
+                        .clicked()
+                        {
                             self.open_convert_dialog();
                         }
-                        if tb_btn(ui, has_arc && !busy, "信息/哈希") {
+                        if ghost_button(
+                            ui,
+                            "dev_info",
+                            p,
+                            Some(IconKind::Hash),
+                            "哈希",
+                            has_arc && !busy,
+                        )
+                        .clicked()
+                        {
                             self.info_open = true;
                         }
-                        if tb_btn(ui, !busy, "测速") {
+                        if ghost_button(ui, "dev_bench", p, Some(IconKind::Gauge), "测速", !busy)
+                            .clicked()
+                        {
                             self.bench_open = true;
                         }
                     }
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                Button::new(RichText::new("设置").size(12.0))
-                                    .min_size(Vec2::new(50.0, 26.0)),
-                            )
-                            .clicked()
-                        {
-                            self.settings_open = true;
-                        }
-                        if is_dev {
-                            ui.label(RichText::new("[开发模式]").size(11.5).color(p.text_muted));
-                        }
-                    });
                 });
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(r.left(), r.bottom()),
+                        Pos2::new(r.right(), r.bottom()),
+                    ],
+                    Stroke::new(1.0, p.border),
+                );
             });
     }
 
@@ -1060,62 +1305,64 @@ impl OxideZipApp {
             return;
         }
         Panel::top("address_bar")
-            .exact_size(32.0)
+            .exact_size(36.0)
             .frame(
                 Frame::new()
                     .fill(p.bg_surface)
-                    .inner_margin(Margin::symmetric(10, 4))
-                    .stroke(Stroke::new(1.0, p.border)),
+                    .inner_margin(Margin::symmetric(10, 4)),
             )
             .show(ui, |ui| {
+                let r = ui.max_rect();
                 ui.horizontal_centered(|ui| {
-                    if ui
-                        .add_enabled(
-                            !self.current_dir.is_empty(),
-                            Button::new("↑").min_size(Vec2::new(24.0, 22.0)),
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    if !self.current_dir.is_empty() {
+                        if icon_button(
+                            ui,
+                            "nav_up",
+                            p,
+                            IconKind::ArrowUp,
+                            Vec2::new(26.0, 24.0),
+                            false,
+                            "返回上一级 (Backspace)",
                         )
                         .clicked()
-                    {
-                        self.go_up();
+                        {
+                            self.go_up();
+                        }
+                    } else {
+                        let (ir, _) = ui.allocate_exact_size(Vec2::new(26.0, 24.0), Sense::hover());
+                        draw_icon(
+                            ui.painter(),
+                            IconKind::ArrowUp,
+                            ir.center(),
+                            12.0,
+                            p.text_muted.gamma_multiply(0.35),
+                        );
                     }
+
                     let root_name = self
                         .display_archive
                         .as_ref()
                         .and_then(|d| d.file_name())
                         .map(|s| s.to_string_lossy().into_owned())
                         .unwrap_or_else(|| "根目录".to_string());
-                    if ui
-                        .add(
-                            Button::new(RichText::new(root_name).size(12.0).color(p.text_primary))
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::NONE),
-                        )
-                        .clicked()
-                    {
+                    if ghost_button(ui, "bc_root", p, None, &root_name, true).clicked() {
                         self.current_dir.clear();
                         self.selected.clear();
                     }
+
                     if !self.current_dir.is_empty() {
                         let parts: Vec<String> =
                             self.current_dir.split('/').map(str::to_string).collect();
                         let mut acc = String::new();
-                        for part in parts {
+                        for (idx, part) in parts.into_iter().enumerate() {
                             ui.label(RichText::new("/").size(12.0).color(p.text_muted));
                             if !acc.is_empty() {
                                 acc.push('/');
                             }
                             acc.push_str(&part);
                             let target = acc.clone();
-                            if ui
-                                .add(
-                                    Button::new(
-                                        RichText::new(&part).size(12.0).color(p.text_primary),
-                                    )
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::NONE),
-                                )
-                                .clicked()
-                            {
+                            if ghost_button(ui, ("bc", idx), p, None, &part, true).clicked() {
                                 self.current_dir = target;
                                 self.selected.clear();
                             }
@@ -1128,13 +1375,54 @@ impl OxideZipApp {
                         } else {
                             "搜索文件..."
                         };
-                        ui.add(
-                            TextEdit::singleline(&mut self.filter)
-                                .hint_text(hint)
-                                .desired_width(170.0),
-                        );
+                        Frame::new()
+                            .fill(p.bg_chrome)
+                            .stroke(Stroke::new(1.0, p.border))
+                            .corner_radius(CornerRadius::same(13))
+                            .inner_margin(Margin::symmetric(8, 2))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    let (sr, _) =
+                                        ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                    draw_icon(
+                                        ui.painter(),
+                                        IconKind::Search,
+                                        sr.center(),
+                                        12.5,
+                                        p.text_muted,
+                                    );
+                                    ui.add(
+                                        TextEdit::singleline(&mut self.filter)
+                                            .frame(Frame::NONE)
+                                            .hint_text(hint)
+                                            .desired_width(142.0),
+                                    );
+                                    if !self.filter.is_empty()
+                                        && icon_button(
+                                            ui,
+                                            "search_clear",
+                                            p,
+                                            IconKind::WinClose,
+                                            Vec2::splat(18.0),
+                                            true,
+                                            "清除搜索",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.filter.clear();
+                                    }
+                                });
+                            });
                     });
                 });
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(r.left(), r.bottom()),
+                        Pos2::new(r.right(), r.bottom()),
+                    ],
+                    Stroke::new(1.0, p.border),
+                );
             });
     }
 
@@ -1142,14 +1430,18 @@ impl OxideZipApp {
         let p = self.palette;
         let mode_lbl = self.effective_mode().label();
         Panel::bottom("status")
-            .exact_size(26.0)
+            .exact_size(34.0)
             .frame(
                 Frame::new()
                     .fill(p.bg_chrome)
-                    .inner_margin(Margin::symmetric(10, 3))
-                    .stroke(Stroke::new(1.0, p.border)),
+                    .inner_margin(Margin::symmetric(10, 3)),
             )
             .show(ui, |ui| {
+                let r = ui.max_rect();
+                ui.painter().line_segment(
+                    [Pos2::new(r.left(), r.top()), Pos2::new(r.right(), r.top())],
+                    Stroke::new(1.0, p.border),
+                );
                 ui.horizontal_centered(|ui| {
                     if let Some(ref job) = self.job {
                         let prog = job
@@ -1181,11 +1473,20 @@ impl OxideZipApp {
                         };
                         ui.add(
                             ProgressBar::new(frac)
-                                .desired_width(260.0)
+                                .desired_width(280.0)
                                 .animate(true)
                                 .text(msg),
                         );
-                        if ui.small_button("取消").clicked() {
+                        if secondary_button(
+                            ui,
+                            "job_cancel",
+                            p,
+                            "取消",
+                            Vec2::new(50.0, 20.0),
+                            true,
+                        )
+                        .clicked()
+                        {
                             job.cancel.cancel();
                         }
                     } else {
@@ -1197,15 +1498,8 @@ impl OxideZipApp {
                         ui.label(RichText::new(&self.status_msg).size(11.5).color(col));
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    Button::new(
-                                        RichText::new(mode_lbl).size(11.0).color(p.text_muted),
-                                    )
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::NONE),
-                                )
-                                .on_hover_text("点击打开设置切换客户模式 / 开发模式")
+                            if ghost_button(ui, "st_mode", p, None, mode_lbl, true)
+                                .on_hover_text("点击打开设置")
                                 .clicked()
                             {
                                 self.settings_open = true;
@@ -1222,7 +1516,7 @@ impl OxideZipApp {
                                     .sum();
                                 ui.label(
                                     RichText::new(format!(
-                                        "已选 {} 项（{}）  |",
+                                        "已选 {} 项（{}）",
                                         self.selected.len(),
                                         format_bytes(sel_bytes)
                                     ))
@@ -1244,10 +1538,10 @@ impl OxideZipApp {
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     if !is_dev {
-                        ui.add_space((ui.available_height() * 0.25).max(36.0));
+                        ui.add_space((ui.available_height() * 0.24).max(36.0));
                         ui.label(
                             RichText::new("OxideZip")
-                                .size(22.0)
+                                .size(24.0)
                                 .strong()
                                 .color(p.text_primary),
                         );
@@ -1257,35 +1551,32 @@ impl OxideZipApp {
                                 .size(14.0)
                                 .color(p.text_muted),
                         );
-                        ui.add_space(22.0);
-                        // Center the two primary buttons cleanly
-                        ui.allocate_ui(Vec2::new(300.0, 38.0), |ui| {
+                        ui.add_space(24.0);
+                        ui.allocate_ui(Vec2::new(320.0, 40.0), |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 12.0;
-                                if ui
-                                    .add(
-                                        Button::new(
-                                            RichText::new("打开压缩包")
-                                                .size(13.5)
-                                                .strong()
-                                                .color(Color32::WHITE),
-                                        )
-                                        .fill(p.accent)
-                                        .stroke(Stroke::NONE)
-                                        .min_size(Vec2::new(136.0, 36.0)),
-                                    )
-                                    .clicked()
+                                if primary_button(
+                                    ui,
+                                    "wl_open",
+                                    p,
+                                    Some(IconKind::Open),
+                                    "打开压缩包",
+                                    Vec2::new(146.0, 38.0),
+                                    true,
+                                )
+                                .clicked()
                                 {
                                     self.pick_open_archive(ctx);
                                 }
-                                if ui
-                                    .add(
-                                        Button::new(
-                                            RichText::new("压缩文件 / 文件夹").size(13.0),
-                                        )
-                                        .min_size(Vec2::new(152.0, 36.0)),
-                                    )
-                                    .clicked()
+                                if secondary_button(
+                                    ui,
+                                    "wl_comp",
+                                    p,
+                                    "压缩文件 / 文件夹",
+                                    Vec2::new(158.0, 38.0),
+                                    true,
+                                )
+                                .clicked()
                                 {
                                     self.comp_open = true;
                                 }
@@ -1302,16 +1593,9 @@ impl OxideZipApp {
                             ui.label(RichText::new("最近打开").size(11.5).color(p.text_muted));
                             ui.add_space(4.0);
                             let list: Vec<PathBuf> = self.recent.iter().take(5).cloned().collect();
-                            for path in list {
+                            for (i, path) in list.into_iter().enumerate() {
                                 let label = path.display().to_string();
-                                if ui
-                                    .add(
-                                        Button::new(
-                                            RichText::new(label).size(12.0).color(p.accent),
-                                        )
-                                        .fill(Color32::TRANSPARENT)
-                                        .stroke(Stroke::NONE),
-                                    )
+                                if ghost_button(ui, ("rec_c", i), p, Some(IconKind::File), &label, true)
                                     .clicked()
                                 {
                                     self.open_archive(ctx, path, None);
@@ -1319,7 +1603,7 @@ impl OxideZipApp {
                             }
                         }
                     } else {
-                        ui.add_space((ui.available_height() * 0.30).max(40.0));
+                        ui.add_space((ui.available_height() * 0.28).max(40.0));
                         ui.label(
                             RichText::new("拖放压缩包到此打开，或拖放文件 / 文件夹新建压缩")
                                 .size(14.0)
@@ -1333,25 +1617,43 @@ impl OxideZipApp {
                             .size(11.5)
                             .color(p.text_muted),
                         );
-                        ui.add_space(14.0);
-                        ui.allocate_ui(Vec2::new(300.0, 32.0), |ui| {
+                        ui.add_space(16.0);
+                        ui.allocate_ui(Vec2::new(320.0, 36.0), |ui| {
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                if ui
-                                    .add(Button::new("打开压缩包").min_size(Vec2::new(96.0, 28.0)))
-                                    .clicked()
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                if secondary_button(
+                                    ui,
+                                    "wl_d_open",
+                                    p,
+                                    "打开压缩包",
+                                    Vec2::new(98.0, 32.0),
+                                    true,
+                                )
+                                .clicked()
                                 {
                                     self.pick_open_archive(ctx);
                                 }
-                                if ui
-                                    .add(Button::new("新建压缩").min_size(Vec2::new(92.0, 28.0)))
-                                    .clicked()
+                                if secondary_button(
+                                    ui,
+                                    "wl_d_comp",
+                                    p,
+                                    "新建压缩",
+                                    Vec2::new(94.0, 32.0),
+                                    true,
+                                )
+                                .clicked()
                                 {
                                     self.comp_open = true;
                                 }
-                                if ui
-                                    .add(Button::new("性能测速").min_size(Vec2::new(92.0, 28.0)))
-                                    .clicked()
+                                if secondary_button(
+                                    ui,
+                                    "wl_d_bench",
+                                    p,
+                                    "性能测速",
+                                    Vec2::new(94.0, 32.0),
+                                    true,
+                                )
+                                .clicked()
                                 {
                                     self.bench_open = true;
                                 }
@@ -1362,16 +1664,9 @@ impl OxideZipApp {
                             ui.label(RichText::new("最近打开").size(11.5).color(p.text_muted));
                             ui.add_space(4.0);
                             let list = self.recent.clone();
-                            for path in list {
+                            for (i, path) in list.into_iter().enumerate() {
                                 let label = path.display().to_string();
-                                if ui
-                                    .add(
-                                        Button::new(
-                                            RichText::new(label).size(12.0).color(p.accent),
-                                        )
-                                        .fill(Color32::TRANSPARENT)
-                                        .stroke(Stroke::NONE),
-                                    )
+                                if ghost_button(ui, ("rec_d", i), p, Some(IconKind::File), &label, true)
                                     .clicked()
                                 {
                                     self.open_archive(ctx, path, None);
@@ -1407,21 +1702,23 @@ impl OxideZipApp {
         CentralPanel::default()
             .frame(Frame::new().fill(p.bg_surface).inner_margin(Margin::ZERO))
             .show(ui, |ui| {
+                // Header row with hoverable sort pills
                 Frame::new()
                     .fill(p.bg_chrome)
-                    .inner_margin(Margin::symmetric(10, 5))
-                    .stroke(Stroke::new(1.0, p.border))
+                    .inner_margin(Margin::symmetric(10, 4))
                     .show(ui, |ui| {
+                        let hr = ui.max_rect();
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             let mut hdr_chk = all_checked;
-                            if ui
-                                .add_sized(
-                                    [COL_CHK, 16.0],
-                                    egui::Checkbox::without_text(&mut hdr_chk),
-                                )
-                                .changed()
-                            {
+                            let chk_resp = ui.add_sized(
+                                [COL_CHK, 16.0],
+                                egui::Checkbox::without_text(&mut hdr_chk),
+                            );
+                            if chk_resp.hovered() {
+                                ctx.set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if chk_resp.changed() {
                                 if hdr_chk {
                                     for r in &rows {
                                         self.selected.insert(r.full_path.clone());
@@ -1464,33 +1761,56 @@ impl OxideZipApp {
                                 self.sort_header_btn(ui, "大小", SortColumn::Size, Some(COL_SIZE));
                             });
                         });
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(hr.left(), hr.bottom()),
+                                Pos2::new(hr.right(), hr.bottom()),
+                            ],
+                            Stroke::new(1.0, p.border),
+                        );
                     });
 
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.add_space(3.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
 
                         if !self.current_dir.is_empty() && self.filter.trim().is_empty() {
-                            let up_resp = Frame::new()
-                                .fill(p.bg_surface)
-                                .inner_margin(Margin::symmetric(10, 5))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(COL_CHK + 6.0);
-                                        ui.label(
-                                            RichText::new(if is_dev {
-                                                "[D] .."
-                                            } else {
-                                                "返回上一级"
-                                            })
-                                            .size(12.5)
-                                            .color(p.text_muted),
-                                        );
-                                    });
-                                })
-                                .response
-                                .interact(Sense::click());
+                            let row_h = if is_dev { 26.0 } else { 30.0 };
+                            let avail_w = (ui.available_width() - 12.0).max(120.0);
+                            let (up_rect, up_resp) =
+                                ui.allocate_exact_size(Vec2::new(avail_w, row_h), Sense::click());
+                            let up_rect = up_rect.translate(Vec2::new(6.0, 0.0));
+                            let up_hov = up_resp.hovered();
+                            if up_hov {
+                                ctx.set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            let ht = ctx.animate_bool_responsive(
+                                ui.make_persistent_id("row_parent_up"),
+                                up_hov,
+                            );
+                            if ht > 0.01 {
+                                ui.painter().rect_filled(
+                                    up_rect,
+                                    CornerRadius::same(6),
+                                    lerp_color(Color32::TRANSPARENT, p.bg_hover, ht),
+                                );
+                            }
+                            draw_icon(
+                                ui.painter(),
+                                IconKind::ArrowUp,
+                                Pos2::new(up_rect.left() + COL_CHK + 14.0, up_rect.center().y),
+                                12.5,
+                                p.text_muted,
+                            );
+                            ui.painter().text(
+                                Pos2::new(up_rect.left() + COL_CHK + 28.0, up_rect.center().y),
+                                Align2::LEFT_CENTER,
+                                if is_dev { ".." } else { "返回上一级" },
+                                FontId::proportional(12.5),
+                                p.text_muted,
+                            );
                             if up_resp.double_clicked() {
                                 self.go_up();
                             }
@@ -1498,129 +1818,149 @@ impl OxideZipApp {
 
                         for (idx, row) in rows.iter().enumerate() {
                             let is_sel = self.selected.contains(&row.full_path);
-                            let bg = if is_sel {
+                            let row_id = ui.make_persistent_id(("file_row", &row.full_path));
+                            let row_h = if is_dev { 27.0 } else { 31.0 };
+
+                            let (outer_rect, _) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), row_h),
+                                Sense::hover(),
+                            );
+                            let card_rect = outer_rect.shrink2(Vec2::new(6.0, 0.0));
+                            let resp = ui.interact(card_rect, row_id, Sense::click());
+                            let hovered = resp.hovered();
+                            if hovered {
+                                ctx.set_cursor_icon(CursorIcon::PointingHand);
+                            }
+
+                            let hover_t = ctx.animate_bool_responsive(row_id.with("hov"), hovered);
+                            let base_bg = if is_sel {
                                 p.bg_selected
                             } else if idx % 2 == 1 {
                                 p.bg_stripe
                             } else {
                                 p.bg_surface
                             };
+                            let fill = if is_sel {
+                                lerp_color(p.bg_selected, p.bg_hover, hover_t * 0.45)
+                            } else {
+                                lerp_color(base_bg, p.bg_hover, hover_t)
+                            };
+                            ui.painter()
+                                .rect_filled(card_rect, CornerRadius::same(6), fill);
+                            if is_sel {
+                                let bar = Rect::from_min_max(
+                                    Pos2::new(card_rect.left() + 1.5, card_rect.top() + 5.0),
+                                    Pos2::new(card_rect.left() + 4.5, card_rect.bottom() - 5.0),
+                                );
+                                ui.painter()
+                                    .rect_filled(bar, CornerRadius::same(2), p.accent);
+                            }
 
-                            let resp = Frame::new()
-                                .fill(bg)
-                                .inner_margin(Margin::symmetric(10, if is_dev { 4 } else { 6 }))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        let mut chk = is_sel;
-                                        if ui
-                                            .add_sized(
-                                                [COL_CHK, 16.0],
-                                                egui::Checkbox::without_text(&mut chk),
-                                            )
-                                            .changed()
-                                        {
-                                            if chk {
-                                                self.selected.insert(row.full_path.clone());
-                                            } else {
-                                                self.selected.remove(&row.full_path);
-                                            }
-                                        }
+                            // Checkbox drawn cleanly on the left
+                            let mut chk = is_sel;
+                            let chk_rect = Rect::from_center_size(
+                                Pos2::new(card_rect.left() + 16.0, card_rect.center().y),
+                                Vec2::splat(16.0),
+                            );
+                            let chk_resp = ui.put(chk_rect, egui::Checkbox::without_text(&mut chk));
+                            if chk_resp.hovered() {
+                                ctx.set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if chk_resp.changed() {
+                                if chk {
+                                    self.selected.insert(row.full_path.clone());
+                                } else {
+                                    self.selected.remove(&row.full_path);
+                                }
+                            }
 
-                                        let (prefix, pcol) = match (is_dev, row.is_dir) {
-                                            (true, true) => ("[D]", p.warning),
-                                            (true, false) => ("[F]", p.text_muted),
-                                            (false, true) => ("[文件夹]", p.warning),
-                                            (false, false) => ("[文件]", p.text_muted),
-                                        };
-                                        ui.label(RichText::new(prefix).size(11.0).color(pcol));
-                                        let name_disp = if row.encrypted {
-                                            format!("{} (已加密)", row.display_name)
-                                        } else {
-                                            row.display_name.clone()
-                                        };
-                                        ui.label(
-                                            RichText::new(name_disp)
-                                                .size(12.5)
-                                                .color(p.text_primary),
-                                        );
+                            // Vector folder / file icon
+                            let (ikind, icol) = if row.is_dir {
+                                (IconKind::Folder, p.warning)
+                            } else {
+                                (IconKind::File, p.text_muted)
+                            };
+                            let icon_c = Pos2::new(card_rect.left() + 40.0, card_rect.center().y);
+                            draw_icon(ui.painter(), ikind, icon_c, 14.5, icol);
 
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                ui.spacing_mut().item_spacing.x = 6.0;
-                                                let mtime_s = format_unix_timestamp(row.modified);
-                                                let size_s = if row.is_dir {
-                                                    "—".to_string()
-                                                } else {
-                                                    format_bytes(row.size)
-                                                };
+                            // Name label
+                            let name_disp = if row.encrypted {
+                                format!("{} (已加密)", row.display_name)
+                            } else {
+                                row.display_name.clone()
+                            };
+                            ui.painter().text(
+                                Pos2::new(card_rect.left() + 56.0, card_rect.center().y),
+                                Align2::LEFT_CENTER,
+                                name_disp,
+                                FontId::proportional(12.5),
+                                p.text_primary,
+                            );
 
-                                                if is_dev {
-                                                    let method_s = if row.is_dir {
-                                                        "—"
-                                                    } else {
-                                                        row.method.as_str()
-                                                    };
-                                                    ui.add_sized(
-                                                        [COL_METHOD, 16.0],
-                                                        egui::Label::new(
-                                                            RichText::new(method_s)
-                                                                .size(11.5)
-                                                                .color(p.text_muted),
-                                                        ),
-                                                    );
-                                                }
-                                                ui.add_sized(
-                                                    [COL_MODIFIED, 16.0],
-                                                    egui::Label::new(
-                                                        RichText::new(mtime_s)
-                                                            .size(11.5)
-                                                            .color(p.text_muted),
-                                                    ),
-                                                );
-                                                if is_dev {
-                                                    let ratio_s = if row.is_dir || row.size == 0 {
-                                                        "—".to_string()
-                                                    } else {
-                                                        format!("{:.0}%", row.ratio_pct)
-                                                    };
-                                                    let packed_s = if row.is_dir {
-                                                        "—".to_string()
-                                                    } else {
-                                                        format_bytes(row.compressed_size)
-                                                    };
-                                                    ui.add_sized(
-                                                        [COL_RATIO, 16.0],
-                                                        egui::Label::new(
-                                                            RichText::new(ratio_s)
-                                                                .size(11.5)
-                                                                .color(p.success),
-                                                        ),
-                                                    );
-                                                    ui.add_sized(
-                                                        [COL_PACKED, 16.0],
-                                                        egui::Label::new(
-                                                            RichText::new(packed_s)
-                                                                .size(11.5)
-                                                                .color(p.text_muted),
-                                                        ),
-                                                    );
-                                                }
-                                                ui.add_sized(
-                                                    [COL_SIZE, 16.0],
-                                                    egui::Label::new(
-                                                        RichText::new(size_s)
-                                                            .size(11.5)
-                                                            .color(p.text_primary),
-                                                    ),
-                                                );
-                                            },
-                                        );
-                                    });
-                                })
-                                .response
-                                .interact(Sense::click());
+                            // Right-aligned fixed columns (pixel-aligned with header!)
+                            let mut rx = card_rect.right() - 4.0;
+                            let paint_col =
+                                |painter: &egui::Painter,
+                                 right_x: &mut f32,
+                                 w: f32,
+                                 text: &str,
+                                 col: Color32| {
+                                    let rect = Rect::from_min_max(
+                                        Pos2::new(*right_x - w, card_rect.top()),
+                                        Pos2::new(*right_x, card_rect.bottom()),
+                                    );
+                                    painter.text(
+                                        rect.center(),
+                                        Align2::CENTER_CENTER,
+                                        text,
+                                        FontId::proportional(11.5),
+                                        col,
+                                    );
+                                    *right_x -= w + 6.0;
+                                };
+
+                            let mtime_s = format_unix_timestamp(row.modified);
+                            let size_s = if row.is_dir {
+                                "—".to_string()
+                            } else {
+                                format_bytes(row.size)
+                            };
+                            if is_dev {
+                                let method_s = if row.is_dir {
+                                    "—"
+                                } else {
+                                    row.method.as_str()
+                                };
+                                paint_col(
+                                    ui.painter(),
+                                    &mut rx,
+                                    COL_METHOD,
+                                    method_s,
+                                    p.text_muted,
+                                );
+                            }
+                            paint_col(ui.painter(), &mut rx, COL_MODIFIED, &mtime_s, p.text_muted);
+                            if is_dev {
+                                let ratio_s = if row.is_dir || row.size == 0 {
+                                    "—".to_string()
+                                } else {
+                                    format!("{:.0}%", row.ratio_pct)
+                                };
+                                let packed_s = if row.is_dir {
+                                    "—".to_string()
+                                } else {
+                                    format_bytes(row.compressed_size)
+                                };
+                                paint_col(ui.painter(), &mut rx, COL_RATIO, &ratio_s, p.success);
+                                paint_col(
+                                    ui.painter(),
+                                    &mut rx,
+                                    COL_PACKED,
+                                    &packed_s,
+                                    p.text_muted,
+                                );
+                            }
+                            paint_col(ui.painter(), &mut rx, COL_SIZE, &size_s, p.text_primary);
 
                             if resp.clicked() && !ctx.input(|i| i.modifiers.ctrl) {
                                 self.selected.clear();
@@ -1751,18 +2091,35 @@ impl OxideZipApp {
         } else {
             ""
         };
-        let btn = Button::new(
-            RichText::new(format!("{label}{arrow}"))
-                .size(11.5)
-                .strong()
-                .color(self.palette.text_primary),
-        )
-        .fill(Color32::TRANSPARENT)
-        .stroke(Stroke::NONE);
-        let resp = match width {
-            Some(w) => ui.add_sized([w, 18.0], btn),
-            None => ui.add(btn),
+        let text = format!("{label}{arrow}");
+        let sz = Vec2::new(width.unwrap_or(68.0), 22.0);
+        let (rect, resp) = ui.allocate_exact_size(sz, Sense::click());
+        let hovered = resp.hovered();
+        if hovered {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let ht = ui
+            .ctx()
+            .animate_bool_responsive(ui.make_persistent_id(("sort_hdr", label)), hovered);
+        if ht > 0.01 {
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(6),
+                lerp_color(Color32::TRANSPARENT, self.palette.bg_hover, ht),
+            );
+        }
+        let col_fg = if self.sort_col == col {
+            self.palette.text_primary
+        } else {
+            lerp_color(self.palette.text_muted, self.palette.text_primary, ht)
         };
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            text,
+            FontId::proportional(11.5),
+            col_fg,
+        );
         if resp.clicked() {
             if self.sort_col == col {
                 self.sort_asc = !self.sort_asc;
@@ -1777,1202 +2134,1246 @@ impl OxideZipApp {
         let p = self.palette;
         let is_dev = self.is_dev();
 
-        // 1. Compress Dialog (simple preset view for Customer Mode, full pro view for Developer Mode)
+        // 1. Compress Dialog
         let mut comp_open = self.comp_open;
         let mut comp_close = false;
-        if comp_open {
-            let title = if is_dev {
-                "新建压缩包"
-            } else {
-                "压缩文件"
-            };
-            let win_w = if is_dev { 500.0 } else { 460.0 };
-            Window::new(title)
-                .open(&mut comp_open)
-                .collapsible(false)
-                .resizable(false)
-                .default_width(win_w)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui.button("添加文件").clicked() {
-                            if let Some(files) = rfd::FileDialog::new()
-                                .set_directory(self.seed_dir())
-                                .pick_files()
-                            {
-                                for f in files {
-                                    if !self.comp_inputs.contains(&f) {
-                                        self.comp_inputs.push(f);
-                                    }
-                                }
-                                if self.comp_output.trim().is_empty() {
-                                    self.open_compress_with(self.comp_inputs.clone());
-                                }
-                            }
-                        }
-                        if ui.button("添加文件夹").clicked() {
-                            if let Some(d) = rfd::FileDialog::new()
-                                .set_directory(self.seed_dir())
-                                .pick_folder()
-                            {
-                                if !self.comp_inputs.contains(&d) {
-                                    self.comp_inputs.push(d);
-                                }
-                                if self.comp_output.trim().is_empty() {
-                                    self.open_compress_with(self.comp_inputs.clone());
+        let comp_title = if is_dev {
+            "新建压缩包"
+        } else {
+            "压缩文件"
+        };
+        show_modal(
+            ctx,
+            "dlg_compress",
+            comp_title,
+            p,
+            if is_dev { 510.0 } else { 470.0 },
+            false,
+            &mut comp_open,
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if secondary_button(ui, "c_add_f", p, "添加文件", Vec2::new(80.0, 26.0), true)
+                        .clicked()
+                    {
+                        if let Some(files) = rfd::FileDialog::new()
+                            .set_directory(self.seed_dir())
+                            .pick_files()
+                        {
+                            for f in files {
+                                if !self.comp_inputs.contains(&f) {
+                                    self.comp_inputs.push(f);
                                 }
                             }
+                            if self.comp_output.trim().is_empty() {
+                                self.open_compress_with(self.comp_inputs.clone());
+                            }
                         }
-                        if ui.button("清空").clicked() {
-                            self.comp_inputs.clear();
-                        }
-                    });
-                    Frame::new()
-                        .fill(p.bg_surface)
-                        .stroke(Stroke::new(1.0, p.border))
-                        .corner_radius(CornerRadius::same(3))
-                        .inner_margin(Margin::same(6))
-                        .show(ui, |ui| {
-                            ScrollArea::vertical().max_height(76.0).show(ui, |ui| {
-                                if self.comp_inputs.is_empty() {
-                                    ui.label(
-                                        RichText::new("尚未添加文件或文件夹")
-                                            .size(12.0)
-                                            .color(p.text_muted),
-                                    );
-                                }
-                                let mut rm = None;
-                                for (i, item) in self.comp_inputs.iter().enumerate() {
-                                    ui.horizontal(|ui| {
-                                        if ui.small_button("×").clicked() {
-                                            rm = Some(i);
-                                        }
-                                        ui.label(
-                                            RichText::new(item.display().to_string()).size(12.0),
-                                        );
-                                    });
-                                }
-                                if let Some(i) = rm {
-                                    self.comp_inputs.remove(i);
-                                }
-                            });
-                        });
-
-                    ui.add_space(6.0);
-                    if !is_dev {
-                        egui::Grid::new("comp_simple_grid")
-                            .num_columns(2)
-                            .spacing([12.0, 8.0])
-                            .show(ui, |ui| {
-                                ui.label("保存位置:");
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        TextEdit::singleline(&mut self.comp_output)
-                                            .desired_width(275.0),
-                                    );
-                                    if ui.button("更改...").clicked() {
-                                        let ext = self.preset_format().default_extension();
-                                        if let Some(save) = rfd::FileDialog::new()
-                                            .set_directory(self.seed_dir())
-                                            .set_file_name(format!("archive.{ext}"))
-                                            .save_file()
-                                        {
-                                            self.comp_output = save.display().to_string();
-                                        }
-                                    }
-                                });
-                                ui.end_row();
-
-                                ui.label("压缩方式:");
-                                let prev = self.comp_preset;
-                                ui.vertical(|ui| {
-                                    ui.radio_value(
-                                        &mut self.comp_preset,
-                                        SimplePreset::Recommended,
-                                        "推荐（通用 .zip，速度最快）",
-                                    );
-                                    ui.radio_value(
-                                        &mut self.comp_preset,
-                                        SimplePreset::Smaller,
-                                        "体积更小（.7z）",
-                                    );
-                                    ui.radio_value(
-                                        &mut self.comp_preset,
-                                        SimplePreset::StoreOnly,
-                                        "仅打包（不压缩）",
-                                    );
-                                });
-                                if self.comp_preset != prev {
-                                    let fmt = self.preset_format();
-                                    Self::sync_output_ext(&mut self.comp_output, fmt);
-                                }
-                                ui.end_row();
-                            });
-
-                        ui.add_space(4.0);
-                        ui.checkbox(&mut self.comp_use_pw, "设置密码保护");
-                        if self.comp_use_pw {
-                            ui.horizontal(|ui| {
-                                ui.add_space(20.0);
-                                ui.add(
-                                    TextEdit::singleline(&mut self.comp_password)
-                                        .password(!self.comp_show_pw)
-                                        .hint_text("请输入密码")
-                                        .desired_width(220.0),
-                                );
-                                ui.checkbox(&mut self.comp_show_pw, "显示密码");
-                            });
-                        }
-                    } else {
-                        egui::Grid::new("comp_grid")
-                            .num_columns(2)
-                            .spacing([12.0, 6.0])
-                            .show(ui, |ui| {
-                                ui.label("输出路径:");
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        TextEdit::singleline(&mut self.comp_output)
-                                            .desired_width(305.0),
-                                    );
-                                    if ui.button("浏览...").clicked() {
-                                        if let Some(save) = rfd::FileDialog::new()
-                                            .set_directory(self.seed_dir())
-                                            .set_file_name(format!(
-                                                "archive.{}",
-                                                self.comp_format.default_extension()
-                                            ))
-                                            .save_file()
-                                        {
-                                            self.comp_output = save.display().to_string();
-                                        }
-                                    }
-                                });
-                                ui.end_row();
-
-                                ui.label("格式:");
-                                ui.horizontal(|ui| {
-                                    let prev = self.comp_format;
-                                    ComboBox::from_id_salt("c_fmt")
-                                        .selected_text(self.comp_format.short_label())
-                                        .width(110.0)
-                                        .show_ui(ui, |ui| {
-                                            for &fmt in ArchiveFormat::ALL {
-                                                ui.selectable_value(
-                                                    &mut self.comp_format,
-                                                    fmt,
-                                                    fmt.short_label(),
-                                                );
-                                            }
-                                        });
-                                    if self.comp_format != prev {
-                                        Self::sync_output_ext(
-                                            &mut self.comp_output,
-                                            self.comp_format,
-                                        );
-                                    }
-                                    if self.comp_format == ArchiveFormat::Zip {
-                                        ui.label("算法:");
-                                        ComboBox::from_id_salt("c_zmeth")
-                                            .selected_text(format!("{:?}", self.comp_zip_method))
-                                            .width(96.0)
-                                            .show_ui(ui, |ui| {
-                                                ui.selectable_value(
-                                                    &mut self.comp_zip_method,
-                                                    ZipMethod::Deflated,
-                                                    "Deflated",
-                                                );
-                                                ui.selectable_value(
-                                                    &mut self.comp_zip_method,
-                                                    ZipMethod::Zstd,
-                                                    "Zstd",
-                                                );
-                                                ui.selectable_value(
-                                                    &mut self.comp_zip_method,
-                                                    ZipMethod::Bzip2,
-                                                    "Bzip2",
-                                                );
-                                                ui.selectable_value(
-                                                    &mut self.comp_zip_method,
-                                                    ZipMethod::Stored,
-                                                    "Stored",
-                                                );
-                                            });
-                                    }
-                                });
-                                ui.end_row();
-
-                                ui.label("压缩等级:");
-                                ui.horizontal(|ui| {
-                                    for (lv, name) in [
-                                        (0u8, "0 存储"),
-                                        (1, "1 最快"),
-                                        (3, "3 较快"),
-                                        (6, "6 标准"),
-                                        (9, "9 极限"),
-                                    ] {
-                                        if ui
-                                            .selectable_label(self.comp_level == lv, name)
-                                            .clicked()
-                                        {
-                                            self.comp_level = lv;
-                                        }
-                                    }
-                                });
-                                ui.end_row();
-
-                                ui.label("线程 / 分卷:");
-                                ui.horizontal(|ui| {
-                                    ComboBox::from_id_salt("c_thr")
-                                        .selected_text(if self.comp_threads == 0 {
-                                            "自动线程".to_string()
-                                        } else {
-                                            format!("{} 线程", self.comp_threads)
-                                        })
-                                        .width(100.0)
-                                        .show_ui(ui, |ui| {
-                                            for t in [0usize, 1, 2, 4, 8, 16] {
-                                                let lbl = if t == 0 {
-                                                    "自动线程".to_string()
-                                                } else {
-                                                    format!("{t} 线程")
-                                                };
-                                                ui.selectable_value(&mut self.comp_threads, t, lbl);
-                                            }
-                                        });
-                                    ui.label("分卷:");
-                                    ComboBox::from_id_salt("c_split")
-                                        .selected_text(if self.comp_split_mb == 0 {
-                                            "不分卷".to_string()
-                                        } else {
-                                            format!("{} MB", self.comp_split_mb)
-                                        })
-                                        .width(100.0)
-                                        .show_ui(ui, |ui| {
-                                            for mb in [0u64, 10, 50, 100, 500, 1024] {
-                                                let lbl = if mb == 0 {
-                                                    "不分卷".to_string()
-                                                } else {
-                                                    format!("{mb} MB")
-                                                };
-                                                ui.selectable_value(
-                                                    &mut self.comp_split_mb,
-                                                    mb,
-                                                    lbl,
-                                                );
-                                            }
-                                        });
-                                });
-                                ui.end_row();
-
-                                if self.comp_format.supports_encryption() {
-                                    ui.label("AES-256 密码:");
-                                    ui.horizontal(|ui| {
-                                        ui.add(
-                                            TextEdit::singleline(&mut self.comp_password)
-                                                .password(!self.comp_show_pw)
-                                                .desired_width(220.0),
-                                        );
-                                        ui.checkbox(&mut self.comp_show_pw, "显示");
-                                    });
-                                    ui.end_row();
-                                }
-
-                                ui.label("排除规则:");
-                                ui.add(
-                                    TextEdit::singleline(&mut self.comp_excludes)
-                                        .hint_text("可选，例如 *.tmp, target/**")
-                                        .desired_width(305.0),
-                                );
-                                ui.end_row();
-                            });
-
-                        ui.checkbox(
-                            &mut self.comp_auto_store,
-                            "高速归档（图片/音视频/压缩包免重复压缩）",
-                        );
-                        ui.checkbox(&mut self.comp_verify, "压缩完成后自动校验完整性");
                     }
-
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        let ready =
-                            !self.comp_inputs.is_empty() && !self.comp_output.trim().is_empty();
-                        if ui
-                            .add_enabled(
-                                ready,
-                                Button::new(
-                                    RichText::new("开始压缩").color(Color32::WHITE).strong(),
-                                )
-                                .fill(p.accent)
-                                .stroke(Stroke::NONE)
-                                .min_size(Vec2::new(88.0, 28.0)),
-                            )
-                            .clicked()
+                    if secondary_button(ui, "c_add_d", p, "添加文件夹", Vec2::new(88.0, 26.0), true)
+                        .clicked()
+                    {
+                        if let Some(d) = rfd::FileDialog::new()
+                            .set_directory(self.seed_dir())
+                            .pick_folder()
                         {
-                            let opts = if !is_dev {
-                                let (fmt, zmeth, lvl) = match self.comp_preset {
-                                    SimplePreset::Recommended => {
-                                        (ArchiveFormat::Zip, ZipMethod::Deflated, 6)
-                                    }
-                                    SimplePreset::Smaller => {
-                                        (ArchiveFormat::SevenZ, ZipMethod::Deflated, 6)
-                                    }
-                                    SimplePreset::StoreOnly => {
-                                        (ArchiveFormat::Zip, ZipMethod::Stored, 0)
-                                    }
-                                };
-                                CompressOptions {
-                                    format: Some(fmt),
-                                    level: lvl,
-                                    threads: 0,
-                                    password: if self.comp_use_pw {
-                                        non_empty(&self.comp_password)
-                                    } else {
-                                        None
-                                    },
-                                    exclude_patterns: Vec::new(),
-                                    preserve_root_dir: true,
-                                    follow_symlinks: false,
-                                    zip_method: zmeth,
-                                    volume_size: None,
-                                    auto_store_incompressible: self
-                                        .config
-                                        .auto_store_incompressible,
-                                }
-                            } else {
-                                let excludes = self
-                                    .comp_excludes
-                                    .split(',')
-                                    .map(|s| s.trim().to_string())
-                                    .filter(|s| !s.is_empty())
-                                    .collect();
-                                CompressOptions {
-                                    format: Some(self.comp_format),
-                                    level: self.comp_level,
-                                    threads: self.comp_threads,
-                                    password: non_empty(&self.comp_password),
-                                    exclude_patterns: excludes,
-                                    preserve_root_dir: true,
-                                    follow_symlinks: false,
-                                    zip_method: self.comp_zip_method,
-                                    volume_size: if self.comp_split_mb > 0 {
-                                        Some(self.comp_split_mb * 1024 * 1024)
-                                    } else {
-                                        None
-                                    },
-                                    auto_store_incompressible: self.comp_auto_store,
-                                }
-                            };
-                            let verify = is_dev && self.comp_verify;
-                            self.job = Some(start_compress(
-                                ctx.clone(),
-                                self.comp_inputs.clone(),
-                                PathBuf::from(self.comp_output.trim()),
-                                opts,
-                                verify,
-                            ));
-                            comp_close = true;
+                            if !self.comp_inputs.contains(&d) {
+                                self.comp_inputs.push(d);
+                            }
+                            if self.comp_output.trim().is_empty() {
+                                self.open_compress_with(self.comp_inputs.clone());
+                            }
                         }
-                        if ui
-                            .add(Button::new("取消").min_size(Vec2::new(68.0, 28.0)))
-                            .clicked()
-                        {
-                            comp_close = true;
-                        }
-                    });
+                    }
+                    if ghost_button(
+                        ui,
+                        "c_clr",
+                        p,
+                        Some(IconKind::Trash),
+                        "清空",
+                        !self.comp_inputs.is_empty(),
+                    )
+                    .clicked()
+                    {
+                        self.comp_inputs.clear();
+                    }
                 });
-        }
-        self.comp_open = comp_open && !comp_close;
-
-        // 2. Extract Dialog
-        let mut ext_open = self.ext_open;
-        let mut ext_close = false;
-        if ext_open {
-            let title = if is_dev { "解压" } else { "解压文件" };
-            let win_w = if is_dev { 470.0 } else { 440.0 };
-            Window::new(title)
-                .open(&mut ext_open)
-                .collapsible(false)
-                .resizable(false)
-                .default_width(win_w)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    egui::Grid::new("ext_grid")
-                        .num_columns(2)
-                        .spacing([12.0, 6.0])
-                        .show(ui, |ui| {
-                            ui.label("解压到:");
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    TextEdit::singleline(&mut self.ext_dest).desired_width(265.0),
+                ui.add_space(6.0);
+                Frame::new()
+                    .fill(p.bg_surface)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::same(6))
+                    .show(ui, |ui| {
+                        ScrollArea::vertical().max_height(78.0).show(ui, |ui| {
+                            if self.comp_inputs.is_empty() {
+                                ui.label(
+                                    RichText::new("尚未添加文件或文件夹")
+                                        .size(12.0)
+                                        .color(p.text_muted),
                                 );
-                                if ui
-                                    .button(if is_dev { "浏览..." } else { "更改..." })
+                            }
+                            let mut rm = None;
+                            for (i, item) in self.comp_inputs.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    if icon_button(
+                                        ui,
+                                        ("c_rm", i),
+                                        p,
+                                        IconKind::WinClose,
+                                        Vec2::splat(20.0),
+                                        true,
+                                        "移除",
+                                    )
                                     .clicked()
-                                {
-                                    let seed = PathBuf::from(self.ext_dest.trim());
-                                    let start = if seed.is_dir() { seed } else { self.seed_dir() };
-                                    if let Some(dir) =
-                                        rfd::FileDialog::new().set_directory(start).pick_folder()
                                     {
-                                        self.ext_dest = dir.display().to_string();
+                                        rm = Some(i);
                                     }
-                                }
-                            });
-                            ui.end_row();
-
-                            ui.label("快捷位置:");
-                            ui.horizontal(|ui| {
-                                if ui.small_button("压缩包所在位置").clicked() {
-                                    if let Some(ref arc) = self.display_archive {
-                                        self.ext_dest =
-                                            default_extract_dir(arc).display().to_string();
-                                    }
-                                }
-                                if ui.small_button("新建同名文件夹").clicked() {
-                                    if let Some(ref arc) = self.display_archive {
-                                        let stem = ArchiveFormat::strip_archive_extension(arc);
-                                        self.ext_dest = default_extract_dir(arc)
-                                            .join(stem)
-                                            .display()
-                                            .to_string();
-                                    }
-                                }
-                            });
-                            ui.end_row();
-
-                            if is_dev || !self.selected.is_empty() {
-                                ui.label("范围:");
-                                ui.horizontal(|ui| {
-                                    ui.radio_value(&mut self.ext_only_selected, false, "全部文件");
-                                    ui.add_enabled_ui(!self.selected.is_empty(), |ui| {
-                                        ui.radio_value(
-                                            &mut self.ext_only_selected,
-                                            true,
-                                            format!("仅选中 {} 项", self.selected.len()),
-                                        );
-                                    });
+                                    ui.label(RichText::new(item.display().to_string()).size(12.0));
                                 });
-                                ui.end_row();
                             }
-
-                            if is_dev {
-                                ui.label("同名冲突:");
-                                ComboBox::from_id_salt("e_ov")
-                                    .selected_text(match self.ext_overwrite {
-                                        OverwritePolicy::Overwrite => "覆盖",
-                                        OverwritePolicy::Skip => "跳过",
-                                        OverwritePolicy::Rename => "自动重命名",
-                                        OverwritePolicy::Fail => "冲突报错",
-                                    })
-                                    .width(120.0)
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut self.ext_overwrite,
-                                            OverwritePolicy::Overwrite,
-                                            "覆盖",
-                                        );
-                                        ui.selectable_value(
-                                            &mut self.ext_overwrite,
-                                            OverwritePolicy::Skip,
-                                            "跳过",
-                                        );
-                                        ui.selectable_value(
-                                            &mut self.ext_overwrite,
-                                            OverwritePolicy::Rename,
-                                            "自动重命名",
-                                        );
-                                        ui.selectable_value(
-                                            &mut self.ext_overwrite,
-                                            OverwritePolicy::Fail,
-                                            "冲突报错",
-                                        );
-                                    });
-                                ui.end_row();
-                            }
-
-                            if self.current_info.as_ref().is_some_and(|i| i.encrypted) {
-                                ui.label("密码:");
-                                ui.add(
-                                    TextEdit::singleline(&mut self.ext_password)
-                                        .password(true)
-                                        .desired_width(220.0),
-                                );
-                                ui.end_row();
+                            if let Some(i) = rm {
+                                self.comp_inputs.remove(i);
                             }
                         });
-                    if !self.ext_only_selected {
-                        ui.checkbox(
-                            &mut self.ext_smart,
-                            if is_dev {
-                                "智能解压（多顶层条目自动建同名子目录）"
-                            } else {
-                                "自动整理文件夹（文件较多时自动新建同名文件夹）"
-                            },
-                        );
-                    }
-                    ui.checkbox(&mut self.ext_open_folder, "解压完成后打开文件夹");
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(
-                                Button::new(
-                                    RichText::new("开始解压").color(Color32::WHITE).strong(),
+                    });
+
+                ui.add_space(8.0);
+                if !is_dev {
+                    egui::Grid::new("comp_simple_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 8.0])
+                        .show(ui, |ui| {
+                            ui.label("保存位置:");
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    TextEdit::singleline(&mut self.comp_output)
+                                        .desired_width(275.0),
+                                );
+                                if secondary_button(
+                                    ui,
+                                    "cs_browse",
+                                    p,
+                                    "更改...",
+                                    Vec2::new(66.0, 24.0),
+                                    true,
                                 )
-                                .fill(p.accent)
-                                .stroke(Stroke::NONE)
-                                .min_size(Vec2::new(88.0, 28.0)),
-                            )
-                            .clicked()
-                        {
-                            if let Some(arc) = self.backing_archive.clone() {
-                                let dest = if self.ext_dest.trim().is_empty() {
-                                    self.seed_dir()
-                                } else {
-                                    PathBuf::from(self.ext_dest.trim())
-                                };
-                                self.ext_dest = dest.display().to_string();
-                                let sel = if self.ext_only_selected {
-                                    self.selected.iter().cloned().collect()
-                                } else {
-                                    Vec::new()
-                                };
-                                let opts = ExtractOptions {
-                                    password: non_empty(&self.ext_password)
-                                        .or_else(|| self.current_password.clone()),
-                                    smart_extract: self.ext_smart && sel.is_empty(),
-                                    overwrite: self.ext_overwrite,
-                                    ..Default::default()
-                                };
-                                self.job = Some(start_extract(
-                                    ctx.clone(),
-                                    arc,
-                                    sel,
-                                    dest,
-                                    opts,
-                                    self.ext_open_folder,
-                                ));
-                            }
-                            ext_close = true;
-                        }
-                        if ui
-                            .add(Button::new("取消").min_size(Vec2::new(68.0, 28.0)))
-                            .clicked()
-                        {
-                            ext_close = true;
-                        }
-                    });
-                });
-        }
-        self.ext_open = ext_open && !ext_close;
-
-        // 3. Settings Dialog (Dual Mode Switch + Theme + Defaults)
-        let mut settings_open = self.settings_open;
-        let mut settings_close = false;
-        if settings_open {
-            Window::new("设置")
-                .open(&mut settings_open)
-                .collapsible(false)
-                .resizable(false)
-                .default_width(460.0)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    let mut changed = false;
-                    let mut current_mode = self.effective_mode();
-                    ui.label(RichText::new("使用模式").strong().size(13.0));
-                    ui.add_space(4.0);
-                    if ui
-                        .radio_value(
-                            &mut current_mode,
-                            AppMode::Customer,
-                            "客户模式（默认 · 简洁易用）",
-                        )
-                        .clicked()
-                    {
-                        self.mode_override = None;
-                        self.config.mode = AppMode::Customer;
-                        changed = true;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.add_space(22.0);
-                        ui.label(
-                            RichText::new("仅显示打开、压缩、解压、一键解压等常用功能，操作直观。")
-                                .size(11.5)
-                                .color(p.text_muted),
-                        );
-                    });
-                    ui.add_space(4.0);
-                    if ui
-                        .radio_value(
-                            &mut current_mode,
-                            AppMode::Developer,
-                            "开发模式（专业完整功能）",
-                        )
-                        .clicked()
-                    {
-                        self.mode_override = None;
-                        self.config.mode = AppMode::Developer;
-                        changed = true;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.add_space(22.0);
-                        ui.label(
-                            RichText::new(
-                                "解锁全部高级功能：12 种格式、分卷切片、排除规则、包内增删、格式转换、三合一哈希校验、Hex 查看与性能测速。",
-                            )
-                            .size(11.5)
-                            .color(p.text_muted),
-                        );
-                    });
-
-                    ui.add_space(6.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-
-                    ui.label(RichText::new("外观主题").strong().size(13.0));
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let prev_dark = self.config.dark_theme;
-                        ui.radio_value(&mut self.config.dark_theme, false, "浅色（默认）");
-                        ui.radio_value(&mut self.config.dark_theme, true, "深色");
-                        if self.config.dark_theme != prev_dark {
-                            self.palette = if self.config.dark_theme {
-                                Palette::dark()
-                            } else {
-                                Palette::light()
-                            };
-                            self.palette.apply(ctx);
-                            changed = true;
-                        }
-                    });
-
-                    ui.add_space(6.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-
-                    ui.label(RichText::new("常用默认选项").strong().size(13.0));
-                    ui.add_space(4.0);
-                    if ui
-                        .checkbox(
-                            &mut self.config.open_folder_after_extract,
-                            "解压完成后自动打开目标文件夹",
-                        )
-                        .changed()
-                    {
-                        self.ext_open_folder = self.config.open_folder_after_extract;
-                        changed = true;
-                    }
-                    if ui
-                        .checkbox(
-                            &mut self.config.smart_extract_default,
-                            "智能解压（多文件自动新建同名文件夹）",
-                        )
-                        .changed()
-                    {
-                        self.ext_smart = self.config.smart_extract_default;
-                        changed = true;
-                    }
-                    if ui
-                        .checkbox(
-                            &mut self.config.auto_store_incompressible,
-                            "高速归档（图片/音视频/已有压缩包免重复压缩）",
-                        )
-                        .changed()
-                    {
-                        self.comp_auto_store = self.config.auto_store_incompressible;
-                        changed = true;
-                    }
-
-                    if changed {
-                        self.config.save();
-                        self.update_window_title(ctx);
-                        if self.display_archive.is_some() {
-                            let msg = self.open_status_summary();
-                            self.set_status(msg, false);
-                        } else {
-                            self.set_status(
-                                format!("已切换到{}", self.effective_mode().label()),
-                                false,
-                            );
-                        }
-                    }
-
-                    if self.is_dev() {
-                        ui.add_space(6.0);
-                        ui.separator();
-                        ui.label(
-                            RichText::new(format!(
-                                "配置文件: {}",
-                                AppConfig::config_path().display()
-                            ))
-                            .size(10.5)
-                            .color(p.text_muted),
-                        );
-                    }
-
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(Button::new("完成").min_size(Vec2::new(72.0, 26.0)))
-                            .clicked()
-                        {
-                            settings_close = true;
-                        }
-                    });
-                });
-        }
-        self.settings_open = settings_open && !settings_close;
-
-        // 4. Benchmark Dialog (Developer Mode)
-        let mut bench_open = self.bench_open;
-        if bench_open {
-            Window::new("性能测速（内置语料）")
-                .open(&mut bench_open)
-                .collapsible(false)
-                .resizable(true)
-                .default_width(560.0)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(
-                                self.job.is_none(),
-                                Button::new(
-                                    RichText::new("开始测速（内置 ~2 MiB 混合语料）")
-                                        .color(Color32::WHITE),
-                                )
-                                .fill(p.accent)
-                                .stroke(Stroke::NONE),
-                            )
-                            .clicked()
-                        {
-                            self.set_status("正在运行内置性能测速...", false);
-                            self.job = Some(start_benchmark(ctx.clone()));
-                        }
-                    });
-                    ui.add_space(6.0);
-                    if let Some(ref results) = self.bench_results {
-                        egui::Grid::new("bench_grid")
-                            .striped(true)
-                            .num_columns(5)
-                            .spacing([18.0, 6.0])
-                            .show(ui, |ui| {
-                                ui.label(RichText::new("格式").strong());
-                                ui.label(RichText::new("压缩后").strong());
-                                ui.label(RichText::new("节省").strong());
-                                ui.label(RichText::new("压缩 MB/s").strong());
-                                ui.label(RichText::new("解压 MB/s").strong());
-                                ui.end_row();
-                                for r in results {
-                                    ui.label(&r.label);
-                                    ui.label(format_bytes(r.compressed_bytes));
-                                    ui.label(format!("{:.1}%", r.ratio_pct));
-                                    ui.label(format!("{:.1}", r.compress_mb_s));
-                                    ui.label(format!("{:.1}", r.decompress_mb_s));
-                                    ui.end_row();
+                                .clicked()
+                                {
+                                    let ext = self.preset_format().default_extension();
+                                    if let Some(save) = rfd::FileDialog::new()
+                                        .set_directory(self.seed_dir())
+                                        .set_file_name(format!("archive.{ext}"))
+                                        .save_file()
+                                    {
+                                        self.comp_output = save.display().to_string();
+                                    }
                                 }
                             });
-                    } else {
-                        ui.label(
-                            RichText::new(
-                                "点击上方按钮，一键实测本机 7 种压缩格式的吞吐与压缩率。",
-                            )
-                            .size(12.0)
-                            .color(p.text_muted),
-                        );
-                    }
-                });
-        }
-        self.bench_open = bench_open;
+                            ui.end_row();
 
-        // 5. Convert Dialog
-        let mut cvt_open = self.cvt_open;
-        let mut cvt_close = false;
-        if cvt_open {
-            Window::new("转换压缩包格式")
-                .open(&mut cvt_open)
-                .collapsible(false)
-                .resizable(false)
-                .default_width(450.0)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    egui::Grid::new("cvt_grid")
+                            ui.label("压缩方式:");
+                            let prev = self.comp_preset;
+                            ui.vertical(|ui| {
+                                ui.radio_value(
+                                    &mut self.comp_preset,
+                                    SimplePreset::Recommended,
+                                    "推荐（通用 .zip，速度最快）",
+                                );
+                                ui.radio_value(
+                                    &mut self.comp_preset,
+                                    SimplePreset::Smaller,
+                                    "体积更小（.7z）",
+                                );
+                                ui.radio_value(
+                                    &mut self.comp_preset,
+                                    SimplePreset::StoreOnly,
+                                    "仅打包（不压缩）",
+                                );
+                            });
+                            if self.comp_preset != prev {
+                                let fmt = self.preset_format();
+                                Self::sync_output_ext(&mut self.comp_output, fmt);
+                            }
+                            ui.end_row();
+                        });
+
+                    ui.add_space(4.0);
+                    ui.checkbox(&mut self.comp_use_pw, "设置密码保护");
+                    if self.comp_use_pw {
+                        ui.horizontal(|ui| {
+                            ui.add_space(20.0);
+                            ui.add(
+                                TextEdit::singleline(&mut self.comp_password)
+                                    .password(!self.comp_show_pw)
+                                    .hint_text("请输入密码")
+                                    .desired_width(220.0),
+                            );
+                            ui.checkbox(&mut self.comp_show_pw, "显示密码");
+                        });
+                    }
+                } else {
+                    egui::Grid::new("comp_grid")
                         .num_columns(2)
                         .spacing([12.0, 6.0])
                         .show(ui, |ui| {
-                            ui.label("目标格式:");
-                            let prev = self.cvt_format;
-                            ComboBox::from_id_salt("cvt_fmt")
-                                .selected_text(self.cvt_format.short_label())
-                                .width(120.0)
-                                .show_ui(ui, |ui| {
-                                    for &fmt in ArchiveFormat::ALL
-                                        .iter()
-                                        .filter(|f| f.supports_multiple_files())
-                                    {
-                                        ui.selectable_value(
-                                            &mut self.cvt_format,
-                                            fmt,
-                                            fmt.short_label(),
-                                        );
-                                    }
-                                });
-                            if self.cvt_format != prev {
-                                Self::sync_output_ext(&mut self.cvt_output, self.cvt_format);
-                            }
-                            ui.end_row();
-
                             ui.label("输出路径:");
                             ui.horizontal(|ui| {
                                 ui.add(
-                                    TextEdit::singleline(&mut self.cvt_output).desired_width(270.0),
+                                    TextEdit::singleline(&mut self.comp_output)
+                                        .desired_width(305.0),
                                 );
-                                if ui.button("浏览...").clicked() {
+                                if secondary_button(
+                                    ui,
+                                    "cd_browse",
+                                    p,
+                                    "浏览...",
+                                    Vec2::new(64.0, 24.0),
+                                    true,
+                                )
+                                .clicked()
+                                {
                                     if let Some(save) = rfd::FileDialog::new()
                                         .set_directory(self.seed_dir())
+                                        .set_file_name(format!(
+                                            "archive.{}",
+                                            self.comp_format.default_extension()
+                                        ))
                                         .save_file()
                                     {
-                                        self.cvt_output = save.display().to_string();
+                                        self.comp_output = save.display().to_string();
                                     }
+                                }
+                            });
+                            ui.end_row();
+
+                            ui.label("格式:");
+                            ui.horizontal(|ui| {
+                                let prev = self.comp_format;
+                                ComboBox::from_id_salt("c_fmt")
+                                    .selected_text(self.comp_format.short_label())
+                                    .width(110.0)
+                                    .show_ui(ui, |ui| {
+                                        for &fmt in ArchiveFormat::ALL {
+                                            ui.selectable_value(
+                                                &mut self.comp_format,
+                                                fmt,
+                                                fmt.short_label(),
+                                            );
+                                        }
+                                    });
+                                if self.comp_format != prev {
+                                    Self::sync_output_ext(&mut self.comp_output, self.comp_format);
+                                }
+                                if self.comp_format == ArchiveFormat::Zip {
+                                    ui.label("算法:");
+                                    ComboBox::from_id_salt("c_zmeth")
+                                        .selected_text(format!("{:?}", self.comp_zip_method))
+                                        .width(96.0)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                &mut self.comp_zip_method,
+                                                ZipMethod::Deflated,
+                                                "Deflated",
+                                            );
+                                            ui.selectable_value(
+                                                &mut self.comp_zip_method,
+                                                ZipMethod::Zstd,
+                                                "Zstd",
+                                            );
+                                            ui.selectable_value(
+                                                &mut self.comp_zip_method,
+                                                ZipMethod::Bzip2,
+                                                "Bzip2",
+                                            );
+                                            ui.selectable_value(
+                                                &mut self.comp_zip_method,
+                                                ZipMethod::Stored,
+                                                "Stored",
+                                            );
+                                        });
                                 }
                             });
                             ui.end_row();
 
                             ui.label("压缩等级:");
                             ui.horizontal(|ui| {
-                                for (lv, name) in [(1u8, "1 最快"), (6, "6 标准"), (9, "9 极限")]
-                                {
-                                    if ui.selectable_label(self.cvt_level == lv, name).clicked() {
-                                        self.cvt_level = lv;
+                                for (lv, name) in [
+                                    (0u8, "0 存储"),
+                                    (1, "1 最快"),
+                                    (3, "3 较快"),
+                                    (6, "6 标准"),
+                                    (9, "9 极限"),
+                                ] {
+                                    if ui.selectable_label(self.comp_level == lv, name).clicked() {
+                                        self.comp_level = lv;
                                     }
                                 }
                             });
                             ui.end_row();
 
-                            if self.cvt_format.supports_encryption() {
-                                ui.label("新密码(可选):");
-                                ui.add(
-                                    TextEdit::singleline(&mut self.cvt_password)
-                                        .password(true)
-                                        .desired_width(200.0),
+                            ui.label("线程 / 分卷:");
+                            ui.horizontal(|ui| {
+                                ComboBox::from_id_salt("c_thr")
+                                    .selected_text(if self.comp_threads == 0 {
+                                        "自动线程".to_string()
+                                    } else {
+                                        format!("{} 线程", self.comp_threads)
+                                    })
+                                    .width(100.0)
+                                    .show_ui(ui, |ui| {
+                                        for t in [0usize, 1, 2, 4, 8, 16] {
+                                            let lbl = if t == 0 {
+                                                "自动线程".to_string()
+                                            } else {
+                                                format!("{t} 线程")
+                                            };
+                                            ui.selectable_value(&mut self.comp_threads, t, lbl);
+                                        }
+                                    });
+                                ui.label("分卷:");
+                                ComboBox::from_id_salt("c_split")
+                                    .selected_text(if self.comp_split_mb == 0 {
+                                        "不分卷".to_string()
+                                    } else {
+                                        format!("{} MB", self.comp_split_mb)
+                                    })
+                                    .width(100.0)
+                                    .show_ui(ui, |ui| {
+                                        for mb in [0u64, 10, 50, 100, 500, 1024] {
+                                            let lbl = if mb == 0 {
+                                                "不分卷".to_string()
+                                            } else {
+                                                format!("{mb} MB")
+                                            };
+                                            ui.selectable_value(&mut self.comp_split_mb, mb, lbl);
+                                        }
+                                    });
+                            });
+                            ui.end_row();
+
+                            if self.comp_format.supports_encryption() {
+                                ui.label("AES-256 密码:");
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        TextEdit::singleline(&mut self.comp_password)
+                                            .password(!self.comp_show_pw)
+                                            .desired_width(220.0),
+                                    );
+                                    ui.checkbox(&mut self.comp_show_pw, "显示");
+                                });
+                                ui.end_row();
+                            }
+
+                            ui.label("排除规则:");
+                            ui.add(
+                                TextEdit::singleline(&mut self.comp_excludes)
+                                    .hint_text("可选，例如 *.tmp, target/**")
+                                    .desired_width(305.0),
+                            );
+                            ui.end_row();
+                        });
+
+                    ui.checkbox(
+                        &mut self.comp_auto_store,
+                        "高速归档（图片/音视频/压缩包免重复压缩）",
+                    );
+                    ui.checkbox(&mut self.comp_verify, "压缩完成后自动校验完整性");
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let ready = !self.comp_inputs.is_empty() && !self.comp_output.trim().is_empty();
+                    if primary_button(
+                        ui,
+                        "c_submit",
+                        p,
+                        Some(IconKind::Compress),
+                        "开始压缩",
+                        Vec2::new(100.0, 30.0),
+                        ready,
+                    )
+                    .clicked()
+                    {
+                        let opts = if !is_dev {
+                            let (fmt, zmeth, lvl) = match self.comp_preset {
+                                SimplePreset::Recommended => {
+                                    (ArchiveFormat::Zip, ZipMethod::Deflated, 6)
+                                }
+                                SimplePreset::Smaller => {
+                                    (ArchiveFormat::SevenZ, ZipMethod::Deflated, 6)
+                                }
+                                SimplePreset::StoreOnly => {
+                                    (ArchiveFormat::Zip, ZipMethod::Stored, 0)
+                                }
+                            };
+                            CompressOptions {
+                                format: Some(fmt),
+                                level: lvl,
+                                threads: 0,
+                                password: if self.comp_use_pw {
+                                    non_empty(&self.comp_password)
+                                } else {
+                                    None
+                                },
+                                exclude_patterns: Vec::new(),
+                                preserve_root_dir: true,
+                                follow_symlinks: false,
+                                zip_method: zmeth,
+                                volume_size: None,
+                                auto_store_incompressible: self.config.auto_store_incompressible,
+                            }
+                        } else {
+                            let excludes = self
+                                .comp_excludes
+                                .split(',')
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            CompressOptions {
+                                format: Some(self.comp_format),
+                                level: self.comp_level,
+                                threads: self.comp_threads,
+                                password: non_empty(&self.comp_password),
+                                exclude_patterns: excludes,
+                                preserve_root_dir: true,
+                                follow_symlinks: false,
+                                zip_method: self.comp_zip_method,
+                                volume_size: if self.comp_split_mb > 0 {
+                                    Some(self.comp_split_mb * 1024 * 1024)
+                                } else {
+                                    None
+                                },
+                                auto_store_incompressible: self.comp_auto_store,
+                            }
+                        };
+                        let verify = is_dev && self.comp_verify;
+                        self.job = Some(start_compress(
+                            ctx.clone(),
+                            self.comp_inputs.clone(),
+                            PathBuf::from(self.comp_output.trim()),
+                            opts,
+                            verify,
+                        ));
+                        comp_close = true;
+                    }
+                    if secondary_button(ui, "c_cancel", p, "取消", Vec2::new(72.0, 30.0), true)
+                        .clicked()
+                    {
+                        comp_close = true;
+                    }
+                });
+            },
+        );
+        self.comp_open = comp_open && !comp_close;
+
+        // 2. Extract Dialog
+        let mut ext_open = self.ext_open;
+        let mut ext_close = false;
+        let ext_title = if is_dev { "解压" } else { "解压文件" };
+        show_modal(
+            ctx,
+            "dlg_extract",
+            ext_title,
+            p,
+            if is_dev { 480.0 } else { 450.0 },
+            false,
+            &mut ext_open,
+            |ui| {
+                egui::Grid::new("ext_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("解压到:");
+                        ui.horizontal(|ui| {
+                            ui.add(TextEdit::singleline(&mut self.ext_dest).desired_width(265.0));
+                            if secondary_button(
+                                ui,
+                                "e_browse",
+                                p,
+                                if is_dev { "浏览..." } else { "更改..." },
+                                Vec2::new(66.0, 24.0),
+                                true,
+                            )
+                            .clicked()
+                            {
+                                let seed = PathBuf::from(self.ext_dest.trim());
+                                let start = if seed.is_dir() { seed } else { self.seed_dir() };
+                                if let Some(dir) =
+                                    rfd::FileDialog::new().set_directory(start).pick_folder()
+                                {
+                                    self.ext_dest = dir.display().to_string();
+                                }
+                            }
+                        });
+                        ui.end_row();
+
+                        ui.label("快捷位置:");
+                        ui.horizontal(|ui| {
+                            if ghost_button(ui, "e_same", p, None, "压缩包所在位置", true).clicked()
+                            {
+                                if let Some(ref arc) = self.display_archive {
+                                    self.ext_dest = default_extract_dir(arc).display().to_string();
+                                }
+                            }
+                            if ghost_button(ui, "e_sub", p, None, "新建同名文件夹", true).clicked()
+                            {
+                                if let Some(ref arc) = self.display_archive {
+                                    let stem = ArchiveFormat::strip_archive_extension(arc);
+                                    self.ext_dest =
+                                        default_extract_dir(arc).join(stem).display().to_string();
+                                }
+                            }
+                        });
+                        ui.end_row();
+
+                        if is_dev || !self.selected.is_empty() {
+                            ui.label("范围:");
+                            ui.horizontal(|ui| {
+                                ui.radio_value(&mut self.ext_only_selected, false, "全部文件");
+                                ui.add_enabled_ui(!self.selected.is_empty(), |ui| {
+                                    ui.radio_value(
+                                        &mut self.ext_only_selected,
+                                        true,
+                                        format!("仅选中 {} 项", self.selected.len()),
+                                    );
+                                });
+                            });
+                            ui.end_row();
+                        }
+
+                        if is_dev {
+                            ui.label("同名冲突:");
+                            ComboBox::from_id_salt("e_ov")
+                                .selected_text(match self.ext_overwrite {
+                                    OverwritePolicy::Overwrite => "覆盖",
+                                    OverwritePolicy::Skip => "跳过",
+                                    OverwritePolicy::Rename => "自动重命名",
+                                    OverwritePolicy::Fail => "冲突报错",
+                                })
+                                .width(120.0)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.ext_overwrite,
+                                        OverwritePolicy::Overwrite,
+                                        "覆盖",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.ext_overwrite,
+                                        OverwritePolicy::Skip,
+                                        "跳过",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.ext_overwrite,
+                                        OverwritePolicy::Rename,
+                                        "自动重命名",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.ext_overwrite,
+                                        OverwritePolicy::Fail,
+                                        "冲突报错",
+                                    );
+                                });
+                            ui.end_row();
+                        }
+
+                        if self.current_info.as_ref().is_some_and(|i| i.encrypted) {
+                            ui.label("密码:");
+                            ui.add(
+                                TextEdit::singleline(&mut self.ext_password)
+                                    .password(true)
+                                    .desired_width(220.0),
+                            );
+                            ui.end_row();
+                        }
+                    });
+                if !self.ext_only_selected {
+                    ui.checkbox(
+                        &mut self.ext_smart,
+                        if is_dev {
+                            "智能解压（多顶层条目自动建同名子目录）"
+                        } else {
+                            "自动整理文件夹（文件较多时自动新建同名文件夹）"
+                        },
+                    );
+                }
+                ui.checkbox(&mut self.ext_open_folder, "解压完成后打开文件夹");
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if primary_button(
+                        ui,
+                        "e_submit",
+                        p,
+                        Some(IconKind::Extract),
+                        "开始解压",
+                        Vec2::new(100.0, 30.0),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        if let Some(arc) = self.backing_archive.clone() {
+                            let dest = if self.ext_dest.trim().is_empty() {
+                                self.seed_dir()
+                            } else {
+                                PathBuf::from(self.ext_dest.trim())
+                            };
+                            self.ext_dest = dest.display().to_string();
+                            let sel = if self.ext_only_selected {
+                                self.selected.iter().cloned().collect()
+                            } else {
+                                Vec::new()
+                            };
+                            let opts = ExtractOptions {
+                                password: non_empty(&self.ext_password)
+                                    .or_else(|| self.current_password.clone()),
+                                smart_extract: self.ext_smart && sel.is_empty(),
+                                overwrite: self.ext_overwrite,
+                                ..Default::default()
+                            };
+                            self.job = Some(start_extract(
+                                ctx.clone(),
+                                arc,
+                                sel,
+                                dest,
+                                opts,
+                                self.ext_open_folder,
+                            ));
+                        }
+                        ext_close = true;
+                    }
+                    if secondary_button(ui, "e_cancel", p, "取消", Vec2::new(72.0, 30.0), true)
+                        .clicked()
+                    {
+                        ext_close = true;
+                    }
+                });
+            },
+        );
+        self.ext_open = ext_open && !ext_close;
+
+        // 3. Settings Dialog
+        let mut settings_open = self.settings_open;
+        let mut settings_close = false;
+        show_modal(
+            ctx,
+            "dlg_settings",
+            "设置",
+            p,
+            470.0,
+            false,
+            &mut settings_open,
+            |ui| {
+                let mut changed = false;
+                let mut current_mode = self.effective_mode();
+                ui.label(RichText::new("使用模式").strong().size(13.0));
+                ui.add_space(4.0);
+                if ui
+                    .radio_value(
+                        &mut current_mode,
+                        AppMode::Customer,
+                        "客户模式（默认 · 简洁易用）",
+                    )
+                    .clicked()
+                {
+                    self.set_mode(ctx, AppMode::Customer);
+                }
+                ui.horizontal(|ui| {
+                    ui.add_space(22.0);
+                    ui.label(
+                        RichText::new("仅显示打开、压缩、解压、一键解压等常用功能，操作直观。")
+                            .size(11.5)
+                            .color(p.text_muted),
+                    );
+                });
+                ui.add_space(4.0);
+                if ui
+                    .radio_value(
+                        &mut current_mode,
+                        AppMode::Developer,
+                        "开发模式（专业完整功能）",
+                    )
+                    .clicked()
+                {
+                    self.set_mode(ctx, AppMode::Developer);
+                }
+                ui.horizontal(|ui| {
+                    ui.add_space(22.0);
+                    ui.label(
+                        RichText::new(
+                            "解锁全部高级功能：12 种格式、分卷切片、排除规则、包内增删、格式转换、三合一哈希校验、Hex 查看与性能测速。",
+                        )
+                        .size(11.5)
+                        .color(p.text_muted),
+                    );
+                });
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                ui.label(RichText::new("外观主题").strong().size(13.0));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let mut dark = self.effective_dark();
+                    let prev_dark = dark;
+                    ui.radio_value(&mut dark, false, "浅色（默认）");
+                    ui.radio_value(&mut dark, true, "深色（暖黑）");
+                    if dark != prev_dark {
+                        self.set_dark_theme(ctx, dark);
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                ui.label(RichText::new("常用默认选项").strong().size(13.0));
+                ui.add_space(4.0);
+                if ui
+                    .checkbox(
+                        &mut self.config.open_folder_after_extract,
+                        "解压完成后自动打开目标文件夹",
+                    )
+                    .changed()
+                {
+                    self.ext_open_folder = self.config.open_folder_after_extract;
+                    changed = true;
+                }
+                if ui
+                    .checkbox(
+                        &mut self.config.smart_extract_default,
+                        "智能解压（多文件自动新建同名文件夹）",
+                    )
+                    .changed()
+                {
+                    self.ext_smart = self.config.smart_extract_default;
+                    changed = true;
+                }
+                if ui
+                    .checkbox(
+                        &mut self.config.auto_store_incompressible,
+                        "高速归档（图片/音视频/已有压缩包免重复压缩）",
+                    )
+                    .changed()
+                {
+                    self.comp_auto_store = self.config.auto_store_incompressible;
+                    changed = true;
+                }
+
+                if changed {
+                    self.config.save();
+                }
+
+                if self.is_dev() {
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!("配置文件: {}", AppConfig::config_path().display()))
+                            .size(10.5)
+                            .color(p.text_muted),
+                    );
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if primary_button(ui, "set_done", p, None, "完成", Vec2::new(80.0, 28.0), true)
+                        .clicked()
+                    {
+                        settings_close = true;
+                    }
+                });
+            },
+        );
+        self.settings_open = settings_open && !settings_close;
+
+        // 4. Benchmark Dialog (Developer Mode)
+        let mut bench_open = self.bench_open;
+        show_modal(
+            ctx,
+            "dlg_bench",
+            "性能测速（内置语料）",
+            p,
+            560.0,
+            true,
+            &mut bench_open,
+            |ui| {
+                ui.horizontal(|ui| {
+                    if primary_button(
+                        ui,
+                        "b_run",
+                        p,
+                        Some(IconKind::Gauge),
+                        "开始测速（内置 ~2 MiB 混合语料）",
+                        Vec2::new(220.0, 30.0),
+                        self.job.is_none(),
+                    )
+                    .clicked()
+                    {
+                        self.set_status("正在运行内置性能测速...", false);
+                        self.job = Some(start_benchmark(ctx.clone()));
+                    }
+                });
+                ui.add_space(10.0);
+                if let Some(ref results) = self.bench_results {
+                    egui::Grid::new("bench_grid")
+                        .striped(true)
+                        .num_columns(5)
+                        .spacing([20.0, 7.0])
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("格式").strong());
+                            ui.label(RichText::new("压缩后").strong());
+                            ui.label(RichText::new("节省").strong());
+                            ui.label(RichText::new("压缩 MB/s").strong());
+                            ui.label(RichText::new("解压 MB/s").strong());
+                            ui.end_row();
+                            for r in results {
+                                ui.label(&r.label);
+                                ui.label(format_bytes(r.compressed_bytes));
+                                ui.label(
+                                    RichText::new(format!("{:.1}%", r.ratio_pct)).color(p.success),
                                 );
+                                ui.label(format!("{:.1}", r.compress_mb_s));
+                                ui.label(format!("{:.1}", r.decompress_mb_s));
+                                ui.end_row();
+                            }
+                        });
+                } else {
+                    ui.label(
+                        RichText::new("点击上方按钮，一键实测本机 7 种压缩格式的吞吐与压缩率。")
+                            .size(12.0)
+                            .color(p.text_muted),
+                    );
+                }
+            },
+        );
+        self.bench_open = bench_open;
+
+        // 5. Convert Dialog
+        let mut cvt_open = self.cvt_open;
+        let mut cvt_close = false;
+        show_modal(
+            ctx,
+            "dlg_convert",
+            "转换压缩包格式",
+            p,
+            460.0,
+            false,
+            &mut cvt_open,
+            |ui| {
+                egui::Grid::new("cvt_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("目标格式:");
+                        let prev = self.cvt_format;
+                        ComboBox::from_id_salt("cvt_fmt")
+                            .selected_text(self.cvt_format.short_label())
+                            .width(120.0)
+                            .show_ui(ui, |ui| {
+                                for &fmt in ArchiveFormat::ALL
+                                    .iter()
+                                    .filter(|f| f.supports_multiple_files())
+                                {
+                                    ui.selectable_value(
+                                        &mut self.cvt_format,
+                                        fmt,
+                                        fmt.short_label(),
+                                    );
+                                }
+                            });
+                        if self.cvt_format != prev {
+                            Self::sync_output_ext(&mut self.cvt_output, self.cvt_format);
+                        }
+                        ui.end_row();
+
+                        ui.label("输出路径:");
+                        ui.horizontal(|ui| {
+                            ui.add(TextEdit::singleline(&mut self.cvt_output).desired_width(270.0));
+                            if secondary_button(
+                                ui,
+                                "cvt_browse",
+                                p,
+                                "浏览...",
+                                Vec2::new(64.0, 24.0),
+                                true,
+                            )
+                            .clicked()
+                            {
+                                if let Some(save) = rfd::FileDialog::new()
+                                    .set_directory(self.seed_dir())
+                                    .save_file()
+                                {
+                                    self.cvt_output = save.display().to_string();
+                                }
+                            }
+                        });
+                        ui.end_row();
+
+                        ui.label("压缩等级:");
+                        ui.horizontal(|ui| {
+                            for (lv, name) in [(1u8, "1 最快"), (6, "6 标准"), (9, "9 极限")]
+                            {
+                                if ui.selectable_label(self.cvt_level == lv, name).clicked() {
+                                    self.cvt_level = lv;
+                                }
+                            }
+                        });
+                        ui.end_row();
+
+                        if self.cvt_format.supports_encryption() {
+                            ui.label("新密码(可选):");
+                            ui.add(
+                                TextEdit::singleline(&mut self.cvt_password)
+                                    .password(true)
+                                    .desired_width(200.0),
+                            );
+                            ui.end_row();
+                        }
+                    });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if primary_button(
+                        ui,
+                        "cvt_go",
+                        p,
+                        Some(IconKind::Convert),
+                        "开始转换",
+                        Vec2::new(100.0, 30.0),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        if let Some(src) = self.backing_archive.clone() {
+                            let opts = CompressOptions {
+                                format: Some(self.cvt_format),
+                                level: self.cvt_level,
+                                password: non_empty(&self.cvt_password),
+                                auto_store_incompressible: self.comp_auto_store,
+                                ..Default::default()
+                            };
+                            self.job = Some(start_convert(
+                                ctx.clone(),
+                                src,
+                                PathBuf::from(self.cvt_output.trim()),
+                                self.current_password.clone(),
+                                opts,
+                            ));
+                        }
+                        cvt_close = true;
+                    }
+                    if secondary_button(ui, "cvt_cancel", p, "取消", Vec2::new(72.0, 30.0), true)
+                        .clicked()
+                    {
+                        cvt_close = true;
+                    }
+                });
+            },
+        );
+        self.cvt_open = cvt_open && !cvt_close;
+
+        // 6. Info & Hash Dialog
+        let mut info_open = self.info_open;
+        show_modal(
+            ctx,
+            "dlg_info",
+            "压缩包信息与哈希校验",
+            p,
+            550.0,
+            true,
+            &mut info_open,
+            |ui| {
+                if let (Some(ref path), Some(ref info)) =
+                    (&self.display_archive, &self.current_info)
+                {
+                    egui::Grid::new("info_grid")
+                        .num_columns(2)
+                        .spacing([14.0, 5.0])
+                        .show(ui, |ui| {
+                            ui.label("路径:");
+                            ui.label(RichText::new(path.display().to_string()).size(12.0));
+                            ui.end_row();
+                            ui.label("格式:");
+                            ui.label(info.format_name.as_str());
+                            ui.end_row();
+                            ui.label("条目:");
+                            ui.label(format!(
+                                "{} 个文件 / {} 个文件夹",
+                                info.file_count, info.dir_count
+                            ));
+                            ui.end_row();
+                            ui.label("大小:");
+                            ui.label(format!(
+                                "{} → {}（节省 {:.1}%）",
+                                format_bytes(info.total_size),
+                                format_bytes(info.file_size),
+                                info.overall_ratio_pct
+                            ));
+                            ui.end_row();
+                            ui.label("加密:");
+                            ui.label(if info.encrypted {
+                                "是（AES-256）"
+                            } else {
+                                "否"
+                            });
+                            ui.end_row();
+                            if let Some(vols) = detect_volume_set(path) {
+                                ui.label("分卷数:");
+                                ui.label(format!("{} 卷", vols.len()));
                                 ui.end_row();
                             }
                         });
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(
-                                Button::new(
-                                    RichText::new("开始转换").color(Color32::WHITE).strong(),
-                                )
-                                .fill(p.accent)
-                                .stroke(Stroke::NONE),
-                            )
-                            .clicked()
-                        {
-                            if let Some(src) = self.backing_archive.clone() {
-                                let opts = CompressOptions {
-                                    format: Some(self.cvt_format),
-                                    level: self.cvt_level,
-                                    password: non_empty(&self.cvt_password),
-                                    auto_store_incompressible: self.comp_auto_store,
-                                    ..Default::default()
-                                };
-                                self.job = Some(start_convert(
-                                    ctx.clone(),
-                                    src,
-                                    PathBuf::from(self.cvt_output.trim()),
-                                    self.current_password.clone(),
-                                    opts,
-                                ));
-                            }
-                            cvt_close = true;
-                        }
-                        if ui.button("取消").clicked() {
-                            cvt_close = true;
-                        }
-                    });
-                });
-        }
-        self.cvt_open = cvt_open && !cvt_close;
-
-        // 6. Info & Hash Calculator Dialog
-        let mut info_open = self.info_open;
-        if info_open {
-            Window::new("压缩包信息与哈希校验")
-                .open(&mut info_open)
-                .collapsible(false)
-                .resizable(true)
-                .default_width(540.0)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    if let (Some(ref path), Some(ref info)) =
-                        (&self.display_archive, &self.current_info)
+                    ui.separator();
+                    ui.add_space(6.0);
+                    if primary_button(
+                        ui,
+                        "h_calc",
+                        p,
+                        Some(IconKind::Hash),
+                        "计算哈希 (CRC32 / SHA-256 / BLAKE3)",
+                        Vec2::new(260.0, 28.0),
+                        self.job.is_none(),
+                    )
+                    .clicked()
                     {
-                        egui::Grid::new("info_grid")
-                            .num_columns(2)
-                            .spacing([14.0, 4.0])
-                            .show(ui, |ui| {
-                                ui.label("路径:");
-                                ui.label(RichText::new(path.display().to_string()).size(12.0));
-                                ui.end_row();
-                                ui.label("格式:");
-                                ui.label(info.format_name.as_str());
-                                ui.end_row();
-                                ui.label("条目:");
-                                ui.label(format!(
-                                    "{} 个文件 / {} 个文件夹",
-                                    info.file_count, info.dir_count
-                                ));
-                                ui.end_row();
-                                ui.label("大小:");
-                                ui.label(format!(
-                                    "{} → {}（节省 {:.1}%）",
-                                    format_bytes(info.total_size),
-                                    format_bytes(info.file_size),
-                                    info.overall_ratio_pct
-                                ));
-                                ui.end_row();
-                                ui.label("加密:");
-                                ui.label(if info.encrypted {
-                                    "是（AES-256）"
-                                } else {
-                                    "否"
-                                });
-                                ui.end_row();
-                                if let Some(vols) = detect_volume_set(path) {
-                                    ui.label("分卷数:");
-                                    ui.label(format!("{} 卷", vols.len()));
-                                    ui.end_row();
+                        self.job = Some(start_hash(ctx.clone(), path.clone()));
+                    }
+                    let mut copied_lbl: Option<&str> = None;
+                    if let Some(ref h) = self.hashes {
+                        ui.add_space(8.0);
+                        for (lbl, val) in [
+                            ("CRC32", &h.crc32),
+                            ("SHA256", &h.sha256),
+                            ("BLAKE3", &h.blake3),
+                        ] {
+                            ui.horizontal(|ui| {
+                                ui.add_sized(
+                                    [56.0, 18.0],
+                                    egui::Label::new(RichText::new(lbl).strong().size(11.5)),
+                                );
+                                ui.label(RichText::new(val).monospace().size(11.0));
+                                if ghost_button(ui, ("h_cp", lbl), p, None, "复制", true).clicked()
+                                {
+                                    ctx.copy_text(val.clone());
+                                    copied_lbl = Some(lbl);
                                 }
                             });
-                        ui.separator();
+                        }
+                        ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            if ui
-                                .add_enabled(
-                                    self.job.is_none(),
-                                    Button::new("计算哈希 (CRC32 / SHA-256 / BLAKE3)"),
-                                )
-                                .clicked()
-                            {
-                                self.job = Some(start_hash(ctx.clone(), path.clone()));
+                            ui.label("比对值:");
+                            ui.add(
+                                TextEdit::singleline(&mut self.hash_compare)
+                                    .hint_text("粘贴官方哈希自动比对")
+                                    .desired_width(300.0),
+                            );
+                            let cmp = self.hash_compare.trim().to_ascii_lowercase();
+                            if !cmp.is_empty() {
+                                let matched = cmp == h.crc32 || cmp == h.sha256 || cmp == h.blake3;
+                                if matched {
+                                    ui.label(RichText::new("一致").strong().color(p.success));
+                                } else {
+                                    ui.label(RichText::new("不一致").strong().color(p.danger));
+                                }
                             }
                         });
-                        let mut copied_lbl: Option<&str> = None;
-                        if let Some(ref h) = self.hashes {
-                            ui.add_space(4.0);
-                            for (lbl, val) in [
-                                ("CRC32", &h.crc32),
-                                ("SHA256", &h.sha256),
-                                ("BLAKE3", &h.blake3),
-                            ] {
-                                ui.horizontal(|ui| {
-                                    ui.add_sized(
-                                        [54.0, 18.0],
-                                        egui::Label::new(RichText::new(lbl).strong().size(11.5)),
-                                    );
-                                    ui.label(RichText::new(val).monospace().size(11.0));
-                                    if ui.small_button("复制").clicked() {
-                                        ctx.copy_text(val.clone());
-                                        copied_lbl = Some(lbl);
-                                    }
-                                });
-                            }
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                ui.label("比对值:");
-                                ui.add(
-                                    TextEdit::singleline(&mut self.hash_compare)
-                                        .hint_text("粘贴官方哈希自动比对")
-                                        .desired_width(300.0),
-                                );
-                                let cmp = self.hash_compare.trim().to_ascii_lowercase();
-                                if !cmp.is_empty() {
-                                    let matched =
-                                        cmp == h.crc32 || cmp == h.sha256 || cmp == h.blake3;
-                                    if matched {
-                                        ui.label(RichText::new("一致").strong().color(p.success));
-                                    } else {
-                                        ui.label(RichText::new("不一致").strong().color(p.danger));
-                                    }
-                                }
-                            });
-                        }
-                        if let Some(lbl) = copied_lbl {
-                            self.set_status(format!("已复制 {lbl}"), false);
-                        }
                     }
-                });
-        }
+                    if let Some(lbl) = copied_lbl {
+                        self.set_status(format!("已复制 {lbl}"), false);
+                    }
+                }
+            },
+        );
         self.info_open = info_open;
 
         // 7. Quick View Dialog (F3 / Preview)
         let mut view_open = self.view_open;
-        if view_open {
-            Window::new(format!("查看 — {}", self.view_path))
-                .open(&mut view_open)
-                .collapsible(false)
-                .resizable(true)
-                .default_size([620.0, 440.0])
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
+        let view_title = format!("查看 — {}", self.view_path);
+        show_modal(
+            ctx,
+            "dlg_view",
+            &view_title,
+            p,
+            620.0,
+            true,
+            &mut view_open,
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(if self.view_is_hex { "HEX" } else { "UTF-8" })
+                            .size(11.5)
+                            .color(p.text_muted),
+                    );
+                    if self.view_truncated {
                         ui.label(
-                            RichText::new(if self.view_is_hex { "HEX" } else { "UTF-8" })
-                                .size(11.0)
-                                .color(p.text_muted),
+                            RichText::new("（仅显示前 256 KiB）")
+                                .size(11.5)
+                                .color(p.warning),
                         );
-                        if self.view_truncated {
-                            ui.label(
-                                RichText::new("（仅显示前 256 KiB）")
-                                    .size(11.0)
-                                    .color(p.warning),
-                            );
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ghost_button(ui, "v_copy", p, None, "复制", true).clicked() {
+                            ctx.copy_text(self.view_text.clone());
+                            self.set_status("已复制内容", false);
                         }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("复制").clicked() {
-                                ctx.copy_text(self.view_text.clone());
-                                self.set_status("已复制内容", false);
-                            }
-                            if ui.small_button("提取此文件...").clicked() {
-                                self.selected.clear();
-                                self.selected.insert(self.view_path.clone());
-                                self.open_extract_dialog(true);
-                            }
-                        });
+                        if ghost_button(ui, "v_ext", p, Some(IconKind::Extract), "提取此文件", true)
+                            .clicked()
+                        {
+                            self.selected.clear();
+                            self.selected.insert(self.view_path.clone());
+                            self.open_extract_dialog(true);
+                        }
                     });
-                    ui.separator();
-                    Frame::new()
-                        .fill(p.bg_surface)
-                        .stroke(Stroke::new(1.0, p.border))
-                        .inner_margin(Margin::same(8))
-                        .show(ui, |ui| {
-                            ScrollArea::both()
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    ui.label(RichText::new(&self.view_text).monospace().size(12.0));
-                                });
-                        });
                 });
-        }
+                ui.add_space(6.0);
+                Frame::new()
+                    .fill(p.bg_surface)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ScrollArea::both()
+                            .max_height(360.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(&self.view_text).monospace().size(12.0));
+                            });
+                    });
+            },
+        );
         self.view_open = view_open;
 
         // 8. Delete Confirm
         let mut del_open = self.del_open;
         let mut del_close = false;
-        if del_open {
-            Window::new("确认删除")
-                .open(&mut del_open)
-                .collapsible(false)
-                .resizable(false)
-                .default_width(340.0)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.label(format!(
-                        "确定从压缩包中删除选中的 {} 项？",
-                        self.selected.len()
-                    ));
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(
-                                Button::new(RichText::new("删除").color(Color32::WHITE))
-                                    .fill(p.danger)
-                                    .stroke(Stroke::NONE),
-                            )
-                            .clicked()
-                        {
-                            if let Some(arc) = self.backing_archive.clone() {
-                                let targets: Vec<String> = self.selected.iter().cloned().collect();
-                                self.job = Some(start_delete_entries(
-                                    ctx.clone(),
-                                    arc,
-                                    targets,
-                                    self.current_password.clone(),
-                                ));
-                            }
-                            del_close = true;
+        show_modal(
+            ctx,
+            "dlg_del",
+            "确认删除",
+            p,
+            340.0,
+            false,
+            &mut del_open,
+            |ui| {
+                ui.label(format!(
+                    "确定从压缩包中删除选中的 {} 项？",
+                    self.selected.len()
+                ));
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if danger_button(
+                        ui,
+                        "del_confirm",
+                        p,
+                        Some(IconKind::Trash),
+                        "删除",
+                        true,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        if let Some(arc) = self.backing_archive.clone() {
+                            let targets: Vec<String> = self.selected.iter().cloned().collect();
+                            self.job = Some(start_delete_entries(
+                                ctx.clone(),
+                                arc,
+                                targets,
+                                self.current_password.clone(),
+                            ));
                         }
-                        if ui.button("取消").clicked() {
-                            del_close = true;
-                        }
-                    });
+                        del_close = true;
+                    }
+                    if secondary_button(ui, "del_cancel", p, "取消", Vec2::new(72.0, 28.0), true)
+                        .clicked()
+                    {
+                        del_close = true;
+                    }
                 });
-        }
+            },
+        );
         self.del_open = del_open && !del_close;
 
         // 9. Password Prompt
         let mut pw_open = self.pw_open;
         let mut pw_close = false;
-        if pw_open {
-            Window::new("输入密码")
-                .open(&mut pw_open)
-                .collapsible(false)
-                .resizable(false)
-                .default_width(320.0)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    if self.pw_wrong {
-                        ui.label(RichText::new("密码错误，请重试").color(p.danger));
-                    }
-                    ui.add(
-                        TextEdit::singleline(&mut self.pw_input)
-                            .password(true)
-                            .hint_text("请输入密码")
-                            .desired_width(260.0),
-                    );
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("确定").clicked() {
-                            let pw = self.pw_input.clone();
-                            if let Some(pending) = self.pw_pending.take() {
-                                match pending {
-                                    PendingPasswordAction::OpenArchive(path) => {
-                                        self.open_archive(ctx, path, Some(pw));
-                                    }
-                                    PendingPasswordAction::Extract {
+        show_modal(
+            ctx,
+            "dlg_pw",
+            "输入密码",
+            p,
+            330.0,
+            false,
+            &mut pw_open,
+            |ui| {
+                if self.pw_wrong {
+                    ui.label(RichText::new("密码错误，请重试").color(p.danger));
+                }
+                ui.add(
+                    TextEdit::singleline(&mut self.pw_input)
+                        .password(true)
+                        .hint_text("请输入密码")
+                        .desired_width(280.0),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if primary_button(ui, "pw_ok", p, None, "确定", Vec2::new(80.0, 28.0), true)
+                        .clicked()
+                    {
+                        let pw = self.pw_input.clone();
+                        if let Some(pending) = self.pw_pending.take() {
+                            match pending {
+                                PendingPasswordAction::OpenArchive(path) => {
+                                    self.open_archive(ctx, path, Some(pw));
+                                }
+                                PendingPasswordAction::Extract {
+                                    archive,
+                                    selected,
+                                    dest,
+                                    mut options,
+                                    open_folder,
+                                } => {
+                                    options.password = Some(pw);
+                                    self.job = Some(start_extract(
+                                        ctx.clone(),
                                         archive,
                                         selected,
                                         dest,
-                                        mut options,
+                                        options,
                                         open_folder,
-                                    } => {
-                                        options.password = Some(pw);
-                                        self.job = Some(start_extract(
-                                            ctx.clone(),
-                                            archive,
-                                            selected,
-                                            dest,
-                                            options,
-                                            open_folder,
-                                        ));
-                                    }
-                                    PendingPasswordAction::Test(archive) => {
-                                        self.job = Some(start_test(ctx.clone(), archive, Some(pw)));
-                                    }
-                                    PendingPasswordAction::Preview {
+                                    ));
+                                }
+                                PendingPasswordAction::Test(archive) => {
+                                    self.job = Some(start_test(ctx.clone(), archive, Some(pw)));
+                                }
+                                PendingPasswordAction::Preview {
+                                    archive,
+                                    entry_path,
+                                } => {
+                                    self.job = Some(start_preview(
+                                        ctx.clone(),
                                         archive,
                                         entry_path,
-                                    } => {
-                                        self.job = Some(start_preview(
-                                            ctx.clone(),
-                                            archive,
-                                            entry_path,
-                                            Some(pw),
-                                        ));
-                                    }
+                                        Some(pw),
+                                    ));
                                 }
                             }
-                            pw_close = true;
                         }
-                        if ui.button("取消").clicked() {
-                            self.pw_pending = None;
-                            pw_close = true;
-                        }
-                    });
+                        pw_close = true;
+                    }
+                    if secondary_button(ui, "pw_cancel", p, "取消", Vec2::new(72.0, 28.0), true)
+                        .clicked()
+                    {
+                        self.pw_pending = None;
+                        pw_close = true;
+                    }
                 });
-        }
+            },
+        );
         self.pw_open = pw_open && !pw_close;
     }
 
@@ -2987,25 +3388,43 @@ impl OxideZipApp {
             "松开即可打开压缩包或开始压缩"
         };
         egui::Area::new(egui::Id::unique("drop_overlay"))
-            .fixed_pos(egui::Pos2::ZERO)
+            .fixed_pos(Pos2::ZERO)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 let rect = ctx.content_rect();
                 ui.painter().rect_filled(rect, 0.0, p.drop_overlay);
                 ui.painter().rect_stroke(
                     rect.shrink(16.0),
-                    CornerRadius::same(6),
+                    CornerRadius::same(10),
                     Stroke::new(2.0, p.accent),
-                    egui::StrokeKind::Inside,
+                    StrokeKind::Inside,
                 );
                 ui.painter().text(
                     rect.center(),
                     Align2::CENTER_CENTER,
                     msg,
-                    egui::FontId::proportional(16.0),
+                    FontId::proportional(16.0),
                     p.text_primary,
                 );
             });
+    }
+
+    fn render_outer_border(&self, ctx: &egui::Context) {
+        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        if is_max {
+            return;
+        }
+        let p = self.palette;
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("outer_frame_stroke"),
+        ))
+        .rect_stroke(
+            ctx.content_rect(),
+            CornerRadius::ZERO,
+            Stroke::new(1.0, p.border_hover),
+            StrokeKind::Inside,
+        );
     }
 }
 
@@ -3015,6 +3434,8 @@ impl eframe::App for OxideZipApp {
         self.poll_job(&ctx);
         self.handle_drop(&ctx);
         self.handle_shortcuts(&ctx);
+        handle_window_resize(&ctx);
+        self.render_title_bar(ui, &ctx);
         self.render_toolbar(ui, &ctx);
         self.render_address_bar(ui);
         self.render_status_bar(ui);
@@ -3025,6 +3446,7 @@ impl eframe::App for OxideZipApp {
         }
         self.render_dialogs(&ctx);
         self.render_drop_overlay(&ctx);
+        self.render_outer_border(&ctx);
     }
 }
 

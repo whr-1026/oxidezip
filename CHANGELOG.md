@@ -2,6 +2,20 @@
 
 All notable changes to OxideZip are documented in this file.
 
+## [0.6.0] - 2026-12-31
+
+### Added & Redesigned — Tactile Borderless Chrome & Hover Feedback
+- **Custom borderless window chrome (`main.rs`, `widgets.rs`, `app.rs`)**:
+  - Disabled clunky OS titlebar (`with_decorations(false)`) in favor of a sleek 38px draggable header with double-click maximize and invisible 8-direction edge/corner resize handles (`BeginResize`).
+  - Added recessed **`客户 | 开发` segmented capsule pill** switcher directly in the top bar, Sun/Moon theme icon button, sliders Settings icon button, crisp Minimize/Maximize/Restore controls, and a **vivid crimson rounded-pill Close button (`×`) on hover**.
+- **Smooth animated micro-interactions everywhere**:
+  - Created `widgets.rs` (`ghost_button`, `icon_button`, `primary_button`, `danger_button`, `secondary_button`, `segmented_mode_pill`, `show_modal`) powered by `ctx.animate_bool_responsive` (140ms easing) and `CursorIcon::PointingHand`.
+  - Every toolbar action, modal button, breadcrumb segment, sort header, and rounded file card row animates smoothly on hover/press; selected rows display a crisp 3px left accent indicator bar.
+  - Replaced plain text tags (`[文件夹]`/`[文件]`/`[D]`/`[F]`) with crisp DPI-independent monochrome vector icons drawn via `egui::Painter` (including closed crescent moon, folder, document, bolt, trash, gauge, sliders, and search icons).
+- **Warm Obsidian Dark theme (`theme.rs`)**: redesigned dark mode palette inspired by modern rounded-pill dark desktop apps (`#1C1919` chrome, `#161414` canvas, `#312B2B` hover pill, `#CE3226` danger hover), plus session CLI override `--theme dark|light`.
+- **Custom tactile modal chrome**: upgraded all 9 dialogs to rounded frameless cards with soft shadow and crimson rounded-pill `×` close button.
+- **Size gate kept strictly `< 5 MB`**: `oxidezip-gui.exe` = **`4.72 MiB (4,948,480 B)`** (`51,520 B` headroom under `5,000,000 B`).
+
 ## [0.5.0] - 2026-12-31
 
 ### Added — Dual Mode (Customer Default + Developer Mode)

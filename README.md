@@ -2,50 +2,42 @@
 
 # OxideZip
 
-**面向每个人的极简双模式压缩工具 · 默认客户模式开箱即用，设置可切开发模式（4.69 MiB）**
+**无边框流畅交互 · 圆角胶囊悬停反馈 · 双模式多核压缩客户端（4.72 MiB）**
 
-**A customer-first, dual-mode, multi-core compression & decompression suite written in Rust — `4.69 MiB` desktop client with simple Customer Mode (default) and full Developer Mode.**
+**A tactile, borderless, dual-mode, multi-core compression & decompression suite written in Rust — smooth animated rounded-pill hover feedback, crimson close pill, vector icons, warm-obsidian Dark & crisp Light themes, strictly `< 5 MB`.**
 
 [![Rust](https://img.shields.io/badge/Rust-1.101%2B-orange?logo=rust)](https://www.rust-lang.org/)
-[![Client Size](https://img.shields.io/badge/GUI%20Size-4.69%20MiB-107c10)](#体积对比)
+[![Client Size](https://img.shields.io/badge/GUI%20Size-4.72%20MiB-107c10)](#体积对比)
 [![Speed vs Bandizip](https://img.shields.io/badge/ZIP%20Compress-3.7%C3%97%20vs%20Bandizip-0067c0)](#横向对比与实测基准)
 [![Formats](https://img.shields.io/badge/Formats-12%20%2B%20Split%20.001-0067c0)](#支持格式)
 [![License](https://img.shields.io/badge/License-MIT-555555)](LICENSE)
 [![CI](https://github.com/whr-1026/oxidezip/actions/workflows/ci.yml/badge.svg)](https://github.com/whr-1026/oxidezip/actions)
 
-[双模式预览](#双模式预览) · [横向对比与实测基准](#横向对比与实测基准) · [功能清单](#功能清单) · [支持格式](#支持格式) · [快速开始](#快速开始) · [下载 v0.5.0](https://github.com/whr-1026/oxidezip/releases/latest)
+[界面与交互预览](#界面与交互预览) · [横向对比与实测基准](#横向对比与实测基准) · [功能清单](#功能清单) · [支持格式](#支持格式) · [快速开始](#快速开始) · [下载 v0.6.0](https://github.com/whr-1026/oxidezip/releases/latest)
 
 <br />
 
-<img src="docs/images/gui-showcase.png" width="800" alt="OxideZip v0.5.0 — 客户模式（默认，简洁易懂）" />
+<img src="docs/images/gui-showcase.png" width="800" alt="OxideZip v0.6.0 — 客户模式浅色（默认，无边框流畅交互）" />
 
 </div>
 
 ---
 
-<a id="双模式预览"></a>
-## 双模式预览 / Dual Mode UI
+<a id="界面与交互预览"></a>
+## 界面与交互预览 / Tactile UI Showcase
 
-打开软件默认进入**客户模式**，去掉所有专业术语与低频按钮，让普通用户一眼就会用；点击右上角 **「设置」**（或右下角模式文字）即可随时切换到 **开发模式** 并自动记忆配置（`%APPDATA%\OxideZip\settings.ini`）。
-
-### 1. 客户模式（默认 · 简洁易用）
-- 顶部仅保留 4 个核心按钮：`打开` / `压缩` / `解压` / `一键解压`
-- 首页直接提供两大操作按钮：**打开压缩包** 与 **压缩文件 / 文件夹**
-- 列表仅显示 3 列：`名称` / `大小` / `修改时间`（双击文件直接用系统默认程序打开）
-- 压缩弹窗提供 3 个通俗预设：**推荐（通用 .zip）**、**体积更小（.7z）**、**仅打包（不压缩）**
+### 1. v0.6.0 交互与质感全面升级
+- **自定义无边框现代标题栏**：支持拖拽移动、双击最大化、8 方向边缘缩放，右上角配备 **`客户 | 开发` 凹槽分段胶囊开关**、浅色/暖黑深色切换图标、设置图标以及**悬停渐变为醒目红色圆角胶囊的关闭按钮**。
+- **全控件平滑悬停与按压反馈**：所有工具栏按钮、窗口控制键、弹窗关闭键、面包屑、表头排序、文件卡片行及欢迎页主按钮均接入 `animate_bool_responsive`（140ms 缓动）与 `PointingHand` 小手指针。
+- **纯矢量单色图标**：零位图模糊、零系统 Emoji 豆腐块，DPI 无损缩放的文件夹、文档、闪电、校验、测速、齿轮滑块、新月/太阳图标。
+- **自定义圆角弹窗**：9 个弹窗全部采用无系统生硬边框的圆角卡片、柔和阴影与红色圆角胶囊关闭键。
 
 <p align="center">
-  <img src="docs/images/gui-welcome.png" width="760" alt="OxideZip v0.5.0 客户模式欢迎首页" />
+  <img src="docs/images/gui-developer.png" width="800" alt="OxideZip v0.6.0 — 开发模式暖黑深色主题" />
 </p>
 
-### 2. 开发模式（设置内切换 · 专业完整功能）
-- 解锁全部高级工具：`追加`、`智能解压`、`测试`、`删除`、`转换`、`信息/哈希`、`测速`
-- 完整 6 列技术视图：`名称` / `大小` / `压缩后` / `压缩率` / `修改时间` / `方式`
-- 完整压缩参数：12 种格式、ZIP 算法、0/1/3/6/9 等级、多线程、`.001` 分卷切片、排除规则、高速归档、自动校验、AES-256
-- 拖放非压缩包文件到已打开压缩包直接追加；双击文件直接 `F3` 文本 / Hex 预览
-
 <p align="center">
-  <img src="docs/images/gui-developer.png" width="760" alt="OxideZip v0.5.0 开发模式完整视图" />
+  <img src="docs/images/gui-welcome.png" width="760" alt="OxideZip v0.6.0 — 客户模式欢迎首页" />
 </p>
 
 ---
@@ -55,17 +47,17 @@
 
 ### 综合能力与竞争优势对比
 
-| 维度 | **OxideZip v0.5.0** | **Bandizip 7.42** | **WinRAR** |
+| 维度 | **OxideZip v0.6.0** | **Bandizip 7.42** | **WinRAR** |
 | :--- | :--- | :--- | :--- |
-| **客户端体积 / 安装占用** | **4.69 MiB** 单文件便携（免安装） | ~23.13 MiB（本机实测安装目录） | 独立安装包 + 注册组件 |
-| **上手门槛 / 双模式** | **默认客户模式极简易懂 + 设置切开发模式** | 单一专业界面 | 单一传统界面 |
+| **客户端体积 / 安装占用** | **4.72 MiB** 单文件便携（免安装） | ~23.13 MiB（本机实测安装目录） | 独立安装包 + 注册组件 |
+| **上手门槛 / 双模式** | **顶部 `客户 \| 开发` 胶囊一键切换** | 单一专业界面 | 单一传统界面 |
+| **交互质感 / 主题** | **无边框流畅悬停胶囊 + 浅色/暖黑深色双主题** | 传统 Win32 界面 | 传统 Win32 界面 |
 | **授权 / 广告 / 弹窗** | **MIT 开源免费 · 零广告 · 零弹窗** | 免费版含广告，专业版付费 | 40 天试用弹窗，付费授权 |
 | **多核并行压缩** | ✅ **ZIP（Deflate/Zstd）/ OXZ / 7Z / TAR.ZST** 全多核 | ✅ ZIP / 7Z 多核 | ✅ RAR / ZIP 多核 |
 | **SIMD 加速 Deflate** | ✅ **`zlib-rs`（AVX2/SSE4.2）** | ✅ 原生 C/ASM | ✅ 原生 C/ASM |
 | **高速归档（媒体免重复压缩）** | ✅ **内置且默认开启**（50+ 扩展名） | ✅ 免费版支持 | — |
 | **资源管理器一键无窗操作** | ✅ `--smart-extract` / `--quick-zip` | ✅ 完整右键集成 | ✅ 完整右键集成 |
-| **内建三合一哈希校验** | ✅ **开发模式：CRC32 + SHA-256 + BLAKE3** | 付费/部分格式 | 仅基础校验 |
-| **内置基准测速** | ✅ **开发模式一键测速 7 种格式** | — | 仅基准测试 |
+| **内建三合一哈希与测速** | ✅ **开发模式：CRC32 + SHA-256 + BLAKE3 + 7 格式测速** | 付费/部分格式 | 仅基础校验 |
 | **专有格式边界（诚实标注）** | ❌ **不包含闭源 `.rar5` / `.rev` 恢复记录 / SFX 自解压** | ✅ 解压 RAR | ✅ 独家 `.rar5` 与 `.rev` |
 
 ### 实测基准（Windows 11 · 32 逻辑核心 · 各取 3 次中位数 · v0.4.0 同款核心引擎实测）
@@ -99,7 +91,7 @@
 <a id="功能清单"></a>
 ## 功能清单对比（客户模式 vs 开发模式）
 
-| 功能 | 客户模式（默认） | 开发模式（设置切换） |
+| 功能 | 客户模式（默认） | 开发模式（顶部胶囊 / 设置切换） |
 | :--- | :---: | :---: |
 | 打开 / 浏览 / 搜索压缩包 | ✅ | ✅ |
 | 极简压缩（推荐 ZIP / 更小 7Z / 仅打包） | ✅ | 完整 12 格式 + 算法/等级/线程/分卷/排除 |
@@ -107,7 +99,7 @@
 | 选择性解压选中文件 | ✅ | ✅ |
 | 密码保护 / 加密解压 | ✅（可折叠） | ✅（AES-256 + 头加密） |
 | 双击文件用系统默认程序打开（拦截危险后缀） | ✅（默认双击） | ✅（右键菜单） |
-| 浅色 / 深色主题与设置持久化 | ✅ | ✅ |
+| 浅色 / 暖黑深色主题与设置持久化 | ✅ | ✅ |
 | 包内追加 / 删除 / 格式转换 | — | ✅ |
 | `F3` 文本 / Hex 快速预览 | 右键「预览内容」 | ✅（默认双击 & `F3`） |
 | 同名冲突策略（覆盖/跳过/重命名/报错） | 自动覆盖 | ✅ |
@@ -117,10 +109,10 @@
 <a id="体积对比"></a>
 ## 体积对比
 
-| 产物 | v0.1.0 | v0.2.0 | v0.3.0 | v0.4.0 | **v0.5.0（双模式）** |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| `oxidezip-gui.exe`（桌面客户端） | 17.88 MiB | 4.49 MiB | 4.57 MiB | 4.65 MiB | **4.69 MiB (`4,913,152 B`)** |
-| `oxidezip.exe`（命令行工具） | 4.65 MiB | 1.89 MiB | 1.93 MiB | 2.00 MiB | **2.00 MiB (`2,094,592 B`)** |
+| 产物 | v0.1.0 | v0.2.0 | v0.3.0 | v0.4.0 | v0.5.0 | **v0.6.0（无边框交互）** |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `oxidezip-gui.exe` | 17.88 MiB | 4.49 MiB | 4.57 MiB | 4.65 MiB | 4.69 MiB | **4.72 MiB (`4,948,480 B`)** |
+| `oxidezip.exe` | 4.65 MiB | 1.89 MiB | 1.93 MiB | 2.00 MiB | 2.00 MiB | **2.00 MiB (`2,094,592 B`)** |
 
 <a id="支持格式"></a>
 ## 支持格式
@@ -138,19 +130,17 @@
 <a id="快速开始"></a>
 ## 快速开始
 
-1. 下载 [OxideZip-v0.5.0-windows-x86_64.zip](https://github.com/whr-1026/oxidezip/releases/latest)，解压后双击 `oxidezip-gui.exe`（默认**客户模式**，点右上角「设置」可随时切换**开发模式**）。
-2. 启动参数（可选，仅本次会话生效）：
+1. 下载 [OxideZip-v0.6.0-windows-x86_64.zip](https://github.com/whr-1026/oxidezip/releases/latest)，解压后双击 `oxidezip-gui.exe`。
+2. 临时会话启动参数（不覆盖已保存配置）：
    ```powershell
-   oxidezip-gui.exe --mode customer   # 以客户模式启动
-   oxidezip-gui.exe --mode developer  # 以开发模式启动
+   oxidezip-gui.exe --mode customer --theme light
+   oxidezip-gui.exe --mode developer --theme dark
    oxidezip-gui.exe --smart-extract a.zip   # 无窗口智能解压
    oxidezip-gui.exe --quick-zip .\folder    # 无窗口快速压缩为 .zip
    ```
 3. （可选）注册 Windows 右键 **「打开方式」**、**默认应用** 与 **一键智能解压 / 快速压缩为 .zip**：
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\scripts\install-context-menu.ps1
-   # 卸载：
-   powershell -ExecutionPolicy Bypass -File .\scripts\install-context-menu.ps1 -Uninstall
    ```
 
 - 开源协议：[MIT License](LICENSE)
