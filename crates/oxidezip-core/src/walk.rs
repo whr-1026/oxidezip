@@ -1,5 +1,4 @@
 use crate::error::Result;
-use globset::{Glob, GlobSet, GlobSetBuilder};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
@@ -14,36 +13,60 @@ pub struct InputEntry {
     pub modified: Option<i64>,
 }
 
-fn build_exclude_set(patterns: &[String]) -> Result<Option<GlobSet>> {
-    if patterns.is_empty() {
-        return Ok(None);
-    }
-    let mut builder = GlobSetBuilder::new();
-    for pat in patterns {
-        let trimmed = pat.trim();
-        if trimmed.is_empty() {
-            continue;
+/// Minimal pure-Rust glob matcher supporting `*`, `?`, and `**` (case-sensitive ASCII/UTF-8).
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_p: Option<usize> = None;
+    let mut star_t = 0usize;
+    let mut star_is_double = false;
+
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == '*' {
+            let is_double = pi + 1 < p.len() && p[pi + 1] == '*';
+            star_p = Some(if is_double { pi + 2 } else { pi + 1 });
+            star_t = ti;
+            star_is_double = is_double;
+            pi = if is_double { pi + 2 } else { pi + 1 };
+        } else if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if let Some(sp) = star_p {
+            // Single `*` does not match path separator `/`; `**` matches anything.
+            if !star_is_double && t[star_t] == '/' {
+                return false;
+            }
+            star_t += 1;
+            ti = star_t;
+            pi = sp;
+        } else {
+            return false;
         }
-        let glob = Glob::new(trimmed).map_err(|e| {
-            crate::error::OxideError::Archive(format!("Invalid glob '{trimmed}': {e}"))
-        })?;
-        builder.add(glob);
     }
-    let set = builder.build().map_err(|e| {
-        crate::error::OxideError::Archive(format!("Failed to build exclude set: {e}"))
-    })?;
-    Ok(Some(set))
+
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
-fn is_excluded(set: &Option<GlobSet>, archive_path: &str) -> bool {
-    let Some(gs) = set else {
+fn is_excluded(patterns: &[String], archive_path: &str) -> bool {
+    if patterns.is_empty() {
         return false;
-    };
-    if gs.is_match(archive_path) {
-        return true;
     }
-    if let Some(name) = Path::new(archive_path).file_name() {
-        if gs.is_match(name) {
+    let norm = archive_path.replace('\\', "/");
+    let file_name = Path::new(&norm)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    for raw in patterns {
+        let pat = raw.trim().replace('\\', "/");
+        if pat.is_empty() {
+            continue;
+        }
+        if glob_match(&pat, &norm) || (!file_name.is_empty() && glob_match(&pat, &file_name)) {
             return true;
         }
     }
@@ -66,7 +89,6 @@ pub fn collect_inputs(
     preserve_root_dir: bool,
     follow_symlinks: bool,
 ) -> Result<Vec<InputEntry>> {
-    let excludes = build_exclude_set(exclude_patterns)?;
     let mut entries = Vec::new();
 
     for input in inputs {
@@ -83,7 +105,7 @@ pub fn collect_inputs(
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "file".to_string());
-            if !is_excluded(&excludes, &name) {
+            if !is_excluded(exclude_patterns, &name) {
                 entries.push(InputEntry {
                     disk_path: input.clone(),
                     archive_path: name,
@@ -123,7 +145,7 @@ pub fn collect_inputs(
                 (None, true, false) => rel_str,
             };
 
-            if is_excluded(&excludes, &archive_path) {
+            if is_excluded(exclude_patterns, &archive_path) {
                 continue;
             }
 
@@ -143,4 +165,20 @@ pub fn collect_inputs(
     }
 
     Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glob_matcher_basic_and_double_star() {
+        assert!(glob_match("*.tmp", "cache.tmp"));
+        assert!(!glob_match("*.tmp", "a/b/cache.tmp"));
+        assert!(glob_match("target/**", "target/release/app.exe"));
+        assert!(glob_match("file?.rs", "file1.rs"));
+        assert!(!glob_match("file?.rs", "file12.rs"));
+        assert!(is_excluded(&["*.tmp".to_string()], "nested/dir/foo.tmp"));
+        assert!(!is_excluded(&["*.tmp".to_string()], "nested/dir/foo.rs"));
+    }
 }

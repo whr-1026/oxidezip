@@ -21,6 +21,7 @@ pub use options::{
     ExtractOptions, OperationSummary, OverwritePolicy, ProgressCallback, ProgressEvent, TestResult,
     ZipMethod, DEFAULT_MAX_ENTRIES, DEFAULT_MAX_EXTRACT_SIZE,
 };
+pub use security::{default_extract_dir, fallback_user_dir, strip_verbatim_prefix};
 use security::{
     normalize_entry_path, resolve_overwrite_path, resolve_safe_destination, sanitize_archive_path,
 };
@@ -123,6 +124,7 @@ pub fn archive_info(archive: &Path, password: Option<&str>) -> Result<ArchiveInf
 }
 
 /// Safely extract all entries from an archive into `dest`.
+/// When `dest` is empty, automatically extracts into [`default_extract_dir(archive)`].
 pub fn extract(
     archive: &Path,
     dest: &Path,
@@ -131,21 +133,32 @@ pub fn extract(
     cancel: &CancelToken,
 ) -> Result<OperationSummary> {
     let format = detect_format(archive)?;
+    let fallback_dest;
+    let effective_dest = if dest.as_os_str().is_empty() {
+        fallback_dest = default_extract_dir(archive);
+        fallback_dest.as_path()
+    } else {
+        dest
+    };
     match format {
-        ArchiveFormat::Zip => formats::zip_fmt::extract(archive, dest, options, progress, cancel),
-        ArchiveFormat::SevenZ => {
-            formats::sevenz_fmt::extract(archive, dest, options, progress, cancel)
+        ArchiveFormat::Zip => {
+            formats::zip_fmt::extract(archive, effective_dest, options, progress, cancel)
         }
-        ArchiveFormat::Oxz => formats::oxz::extract(archive, dest, options, progress, cancel),
+        ArchiveFormat::SevenZ => {
+            formats::sevenz_fmt::extract(archive, effective_dest, options, progress, cancel)
+        }
+        ArchiveFormat::Oxz => {
+            formats::oxz::extract(archive, effective_dest, options, progress, cancel)
+        }
         ArchiveFormat::Tar
         | ArchiveFormat::TarGz
         | ArchiveFormat::TarZst
         | ArchiveFormat::TarXz
         | ArchiveFormat::TarBz2 => {
-            formats::tar_fmt::extract(format, archive, dest, options, progress, cancel)
+            formats::tar_fmt::extract(format, archive, effective_dest, options, progress, cancel)
         }
         ArchiveFormat::Gz | ArchiveFormat::Zst | ArchiveFormat::Xz | ArchiveFormat::Bz2 => {
-            formats::single_fmt::extract(format, archive, dest, options, progress, cancel)
+            formats::single_fmt::extract(format, archive, effective_dest, options, progress, cancel)
         }
     }
 }

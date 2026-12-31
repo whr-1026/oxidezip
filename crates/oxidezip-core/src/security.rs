@@ -249,3 +249,59 @@ pub fn copy_limited<R: io::Read + ?Sized, W: Write>(
     io::copy(reader, &mut limited).map_err(unwrap_io_oxide_error)?;
     Ok(limited.bytes_written())
 }
+
+/// Strip Windows verbatim path prefixes (`\\?\UNC\` / `\\?\`) so canonicalized paths stay readable.
+pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// Return a guaranteed-existing user directory fallback (`Downloads` -> `Desktop` -> `HOME` -> `cwd` -> `temp`).
+pub fn fallback_user_dir() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
+    if let Some(ref h) = home {
+        let downloads = h.join("Downloads");
+        if downloads.is_dir() {
+            return downloads;
+        }
+        let desktop = h.join("Desktop");
+        if desktop.is_dir() {
+            return desktop;
+        }
+        if h.is_dir() {
+            return h.clone();
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if cwd.is_dir() {
+            return cwd;
+        }
+    }
+    std::env::temp_dir()
+}
+
+/// Resolve a guaranteed-existing default extraction directory for `archive`.
+/// Prefers the archive's real parent directory; falls back to `Downloads`/`Desktop`/etc. if missing.
+pub fn default_extract_dir(archive: &Path) -> PathBuf {
+    let resolved = if archive.exists() {
+        std::fs::canonicalize(archive)
+            .map(|p| strip_verbatim_prefix(&p))
+            .unwrap_or_else(|_| archive.to_path_buf())
+    } else {
+        strip_verbatim_prefix(archive)
+    };
+    if let Some(parent) = resolved.parent() {
+        if !parent.as_os_str().is_empty() && parent.is_dir() {
+            return parent.to_path_buf();
+        }
+    }
+    fallback_user_dir()
+}

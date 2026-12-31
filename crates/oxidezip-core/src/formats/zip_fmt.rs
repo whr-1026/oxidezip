@@ -13,8 +13,6 @@ use crate::security::{
 };
 use crate::smart_extract::determine_extract_root;
 use crate::walk::collect_inputs;
-use chrono::{Datelike, NaiveDateTime, Timelike};
-use encoding_rs::GBK;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -23,13 +21,38 @@ use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, DateTime, ZipArchive, ZipWriter};
 
-/// Decode ZIP entry name bytes: prefer strict UTF-8, otherwise fall back to GBK
+/// Decode ZIP entry name bytes: prefer strict UTF-8, otherwise fall back to GBK/CP936
 /// so legacy Windows Chinese ZIP archives display cleanly without mojibake.
+/// Uses the OS built-in `MultiByteToWideChar(936)` on Windows to avoid embedding large lookup tables.
 pub fn decode_zip_filename(raw: &[u8]) -> String {
     if let Ok(s) = std::str::from_utf8(raw) {
-        s.to_string()
-    } else {
-        let (decoded, _, _) = GBK.decode(raw);
+        return s.to_string();
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Globalization::MultiByteToWideChar;
+        const CP_GBK: u32 = 936;
+        if let Ok(len_i32) = i32::try_from(raw.len()) {
+            // SAFETY: query required UTF-16 buffer length without writing.
+            let needed = unsafe {
+                MultiByteToWideChar(CP_GBK, 0, raw.as_ptr(), len_i32, std::ptr::null_mut(), 0)
+            };
+            if needed > 0 {
+                let mut wide = vec![0u16; needed as usize];
+                // SAFETY: `wide` has exact capacity `needed` returned by Windows.
+                let written = unsafe {
+                    MultiByteToWideChar(CP_GBK, 0, raw.as_ptr(), len_i32, wide.as_mut_ptr(), needed)
+                };
+                if written > 0 {
+                    return String::from_utf16_lossy(&wide[..written as usize]);
+                }
+            }
+        }
+        String::from_utf8_lossy(raw).into_owned()
+    }
+    #[cfg(not(windows))]
+    {
+        let (decoded, _, _) = encoding_rs::GBK.decode(raw);
         decoded.into_owned()
     }
 }
@@ -46,26 +69,55 @@ fn map_zip_error(err: ZipError) -> OxideError {
     }
 }
 
+/// Howard Hinnant's civil calendar conversion (days since 1970-01-01 -> Y-M-D).
+fn days_to_ymd(z: i64) -> (i32, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + if m <= 2 { 1 } else { 0 };
+    (y as i32, m as u32, d as u32)
+}
+
+/// Howard Hinnant's civil calendar conversion (Y-M-D -> days since 1970-01-01).
+fn ymd_to_days(y: i32, m: u32, d: u32) -> i64 {
+    let y = y as i64 - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = m as u64;
+    let d = d as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
 fn zip_datetime_to_unix(dt: Option<DateTime>) -> Option<i64> {
     let dt = dt?;
-    let date =
-        chrono::NaiveDate::from_ymd_opt(dt.year() as i32, dt.month() as u32, dt.day() as u32)?;
-    let time =
-        chrono::NaiveTime::from_hms_opt(dt.hour() as u32, dt.minute() as u32, dt.second() as u32)?;
-    Some(NaiveDateTime::new(date, time).and_utc().timestamp())
+    let days = ymd_to_days(dt.year() as i32, dt.month() as u32, dt.day() as u32);
+    let secs = (dt.hour() as i64) * 3600 + (dt.minute() as i64) * 60 + (dt.second() as i64);
+    Some(days * 86_400 + secs)
 }
 
 fn unix_to_zip_datetime(unix: Option<i64>) -> Option<DateTime> {
     let ts = unix?;
-    let dt = chrono::DateTime::from_timestamp(ts, 0)?.naive_utc();
-    let year = dt.year().clamp(1980, 2107) as u16;
+    let days = ts.div_euclid(86_400);
+    let sod = ts.rem_euclid(86_400);
+    let (year, month, day) = days_to_ymd(days);
+    let hour = (sod / 3600) as u8;
+    let minute = ((sod % 3600) / 60) as u8;
+    let second = (sod % 60) as u8;
     DateTime::from_date_and_time(
-        year,
-        dt.month() as u8,
-        dt.day() as u8,
-        dt.hour() as u8,
-        dt.minute() as u8,
-        dt.second() as u8,
+        year.clamp(1980, 2107) as u16,
+        month as u8,
+        day as u8,
+        hour,
+        minute,
+        second,
     )
     .ok()
 }

@@ -1,4 +1,4 @@
-//! Polished Dark (default) and Light slate-indigo themes for the OxideZip desktop client.
+//! Clean minimalist Dark (default) and Light palettes for OxideZip.
 
 use egui::{Color32, CornerRadius, Stroke, Visuals};
 
@@ -8,7 +8,6 @@ pub struct Palette {
     pub bg_app: Color32,
     pub bg_panel: Color32,
     pub bg_card: Color32,
-    pub bg_toolbar: Color32,
     pub bg_hover: Color32,
     pub border: Color32,
     pub accent: Color32,
@@ -28,11 +27,10 @@ impl Palette {
             bg_app: Color32::from_rgb(15, 20, 30),
             bg_panel: Color32::from_rgb(20, 26, 39),
             bg_card: Color32::from_rgb(26, 34, 50),
-            bg_toolbar: Color32::from_rgb(18, 24, 36),
             bg_hover: Color32::from_rgb(38, 49, 71),
             border: Color32::from_rgb(47, 60, 86),
             accent: Color32::from_rgb(56, 189, 248),
-            accent_soft: Color32::from_rgba_unmultiplied(56, 189, 248, 34),
+            accent_soft: Color32::from_rgba_unmultiplied(56, 189, 248, 36),
             success: Color32::from_rgb(52, 211, 153),
             warning: Color32::from_rgb(251, 191, 36),
             danger: Color32::from_rgb(248, 113, 113),
@@ -48,7 +46,6 @@ impl Palette {
             bg_app: Color32::from_rgb(244, 246, 251),
             bg_panel: Color32::from_rgb(252, 253, 255),
             bg_card: Color32::from_rgb(255, 255, 255),
-            bg_toolbar: Color32::from_rgb(248, 250, 253),
             bg_hover: Color32::from_rgb(228, 235, 248),
             border: Color32::from_rgb(212, 220, 234),
             accent: Color32::from_rgb(2, 132, 199),

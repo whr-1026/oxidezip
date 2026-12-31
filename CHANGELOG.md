@@ -2,26 +2,18 @@
 
 All notable changes to OxideZip are documented in this file.
 
+## [0.2.0] - 2026-12-31
+
+### Changed & Improved
+- **74.9% Binary Size Reduction**: `oxidezip-gui.exe` shrunk from **17.88 MiB → 4.49 MiB (`4,703,232` bytes)** and `oxidezip.exe` from **4.65 MiB → 1.89 MiB (`1,980,928` bytes)** via:
+  - Switching `eframe` to `glow`-only with `default-features = false` (dropped `wgpu`, `naga`, `ash`, `epaint_default_fonts`, `accesskit`, `fontique`, `egui_extras`).
+  - Removing `globset`/`regex`, `chrono`, `zopfli`, duplicate `zlib-rs`, and replacing Windows `encoding_rs` lookup tables with native OS `MultiByteToWideChar(936)`.
+  - Size-optimized release profile: `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`.
+- **Minimalist Single-Pane Frontend**: Streamlined `oxidezip-gui` to 4 top toolbar actions (`打开`, `新建压缩`, `解压`, `校验`), a clean drop home, a single-pane aligned file table with inline `进入`/`提取` buttons, 3 focused dialogs, and an optional "解压完成后打开目标文件夹" toggle.
+- **Default Extract Path Fixes**: Added `strip_verbatim_prefix`, `fallback_user_dir` (`Downloads` → `Desktop` → `USERPROFILE` → `cwd` → `temp`), and `default_extract_dir`; `extract()` auto-resolves empty destination paths and creates missing nested folders automatically.
+- **Native Windows "打开方式" & Default Apps Registration**: Upgraded `scripts/install-context-menu.ps1` (pure `HKCU`) to register `Applications\oxidezip-gui.exe`, `OxideZip.Archive` ProgID, `OpenWithProgids`, `Capabilities\FileAssociations`, and `RegisteredApplications` across 15 archive extensions, fixing PowerShell `*` wildcard handling and quoted `%1` paths for filenames with spaces.
+
 ## [0.1.0] - 2026-12-30
 
 ### Added
-- **`oxidezip-core`**:
-  - Clean-room pure-Rust LZSS + length-limited Canonical Huffman codec (`codec::lzss_huffman`).
-  - Parallel multi-block `.oxz` container format with BLAKE3 chunk & archive checksums and O(1) entry preview.
-  - Support for 12 formats: `.zip`, `.7z`, `.oxz`, `.tar`, `.tar.gz`, `.tar.zst`, `.tar.xz`, `.tar.bz2`, `.gz`, `.zst`, `.xz`, `.bz2`.
-  - AES-256 encryption & decryption for `.zip` and `.7z` (with header encryption for `.7z`).
-  - Smart UTF-8 with GBK fallback filename decoding for legacy Windows Chinese ZIP archives.
-  - Security hardening: Zip Slip traversal blocker, symlink escape check, TAR special-entry filter, global anti-Zip-Bomb budget (`16 GiB` default).
-  - Smart Extract (`single-root` avoids duplicate nesting, `multi-root` auto-wraps in `<archive_stem>/`).
-  - Single-entry extraction (`extract_single_entry`) and comparative 7-engine benchmark suite (`run_benchmark`).
-- **`oxidezip-cli` (`oxidezip`)**:
-  - Subcommands: `compress` (`c`), `extract` (`x`), `list` (`l`), `test` (`t`), `info` (`i`), `cat`, `bench` (`b`), `formats`.
-  - Structured `--json` output, progress bars, overwrite policy, exclude globs, and Smart Extract flags.
-- **`oxidezip-gui` (`oxidezip-gui`)**:
-  - Native desktop client with procedural 64×64 RGBA icon, bilingual `简体中文` / `English` UI, and Dark / Light themes.
-  - Welcome drag-and-drop dashboard with 4 quick action cards and 12-format badge strip.
-  - 3-pane explorer: virtual folder tree & summary card, breadcrumb/searchable/sortable file table with right-click menu (`Preview`, `Extract This File`, `Copy Path`), and collapsible in-memory Quick Preview (UTF-8 text & hex dump).
-  - Full-window Drag & Drop overlay, Compress / Extract / Password / Benchmark modals, and live progress/throughput/cancel status bar.
-- **Tooling & CI**:
-  - Cross-platform GitHub Actions workflow (`windows-latest`, `ubuntu-latest`, `macos-latest`).
-  - Optional HKCU Windows Explorer right-click menu script (`scripts/install-context-menu.ps1`).
+- Initial release of `oxidezip-core`, `oxidezip-cli`, and `oxidezip-gui` with 12 supported formats, pure-Rust parallel `.oxz` engine (`LZSS + Canonical Huffman + BLAKE3`), AES-256 encryption, GBK legacy ZIP decoding, Smart Extract, and Zip Slip / Zip Bomb security guards.

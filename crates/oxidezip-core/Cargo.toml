@@ -10,10 +10,7 @@ description = "Core compression, decompression, security, and pure-Rust OXZ engi
 [dependencies]
 thiserror.workspace = true
 serde.workspace = true
-chrono.workspace = true
 walkdir.workspace = true
-globset.workspace = true
-encoding_rs.workspace = true
 rayon.workspace = true
 blake3.workspace = true
 flate2.workspace = true
@@ -24,5 +21,12 @@ tar.workspace = true
 zip.workspace = true
 sevenz-rust2.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Globalization"] }
+
+[target.'cfg(not(windows))'.dependencies]
+encoding_rs.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
+encoding_rs.workspace = true

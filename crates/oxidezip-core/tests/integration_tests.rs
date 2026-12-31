@@ -565,3 +565,61 @@ fn security_blocks_zip_bomb_and_corrupted_oxz() {
     let cor_err = test_archive(&oxz, None, None, &cancel).unwrap_err();
     assert!(matches!(cor_err, OxideError::CorruptedArchive(_)));
 }
+
+#[test]
+fn default_extract_dir_handles_relative_and_missing_parents() {
+    let rel = oxidezip_core::default_extract_dir(Path::new("demo.zip"));
+    assert!(
+        rel.is_dir(),
+        "Relative archive fallback must exist: {rel:?}"
+    );
+
+    let missing =
+        oxidezip_core::default_extract_dir(Path::new(r"Z:\nonexistent_oxidezip_dir_999\demo.zip"));
+    assert!(
+        missing.is_dir(),
+        "Missing parent fallback must exist: {missing:?}"
+    );
+}
+
+#[test]
+fn extract_handles_empty_and_nonexistent_nested_dest() {
+    let tmp = TempDir::new().unwrap();
+    let sample = tmp.path().join("hello_path.txt");
+    fs::write(&sample, "default path verification ok").unwrap();
+    let archive = tmp.path().join("path_test.zip");
+    let cancel = CancelToken::new();
+    compress(
+        std::slice::from_ref(&sample),
+        &archive,
+        &CompressOptions::default(),
+        None,
+        &cancel,
+    )
+    .unwrap();
+
+    // 1. Empty destination falls back to archive's parent directory.
+    fs::remove_file(&sample).unwrap();
+    let sum_empty = extract(
+        &archive,
+        Path::new(""),
+        &ExtractOptions::default(),
+        None,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(Path::new(&sum_empty.output_path), tmp.path());
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("hello_path.txt")).unwrap(),
+        "default path verification ok"
+    );
+
+    // 2. Non-existent deeply nested destination is automatically created.
+    let nested = tmp.path().join("a/b/new_folder");
+    assert!(!nested.exists());
+    extract(&archive, &nested, &ExtractOptions::default(), None, &cancel).unwrap();
+    assert_eq!(
+        fs::read_to_string(nested.join("hello_path.txt")).unwrap(),
+        "default path verification ok"
+    );
+}
