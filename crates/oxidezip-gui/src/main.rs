@@ -6,6 +6,7 @@ mod icon;
 mod theme;
 mod tree;
 mod widgets;
+mod win_assoc;
 mod worker;
 
 use app::OxideZipApp;
@@ -59,16 +60,19 @@ fn configure_system_fonts(ctx: &egui::Context) {
 enum HeadlessAction {
     SmartExtract(Vec<PathBuf>),
     QuickCompress(ArchiveFormat, Vec<PathBuf>),
+    RegisterDefault,
 }
 
 fn parse_args() -> (
     Option<HeadlessAction>,
     Vec<PathBuf>,
     bool,
+    bool,
     Option<AppMode>,
     Option<bool>,
 ) {
     let mut no_reveal = false;
+    let mut open_settings = false;
     let mut mode: Option<&'static str> = None;
     let mut mode_override: Option<AppMode> = None;
     let mut theme_override: Option<bool> = None;
@@ -79,6 +83,8 @@ fn parse_args() -> (
         let s = raw.to_string_lossy();
         match s.as_ref() {
             "--no-reveal" => no_reveal = true,
+            "--open-settings" => open_settings = true,
+            "--register-default" => mode = Some("register-default"),
             "--smart-extract" => mode = Some("smart-extract"),
             "--quick-zip" => mode = Some("quick-zip"),
             "--quick-oxz" => mode = Some("quick-oxz"),
@@ -114,9 +120,17 @@ fn parse_args() -> (
             ArchiveFormat::Oxz,
             paths.clone(),
         )),
+        Some("register-default") => Some(HeadlessAction::RegisterDefault),
         _ => None,
     };
-    (action, paths, no_reveal, mode_override, theme_override)
+    (
+        action,
+        paths,
+        no_reveal,
+        open_settings,
+        mode_override,
+        theme_override,
+    )
 }
 
 fn unique_archive_path(parent: &Path, stem: &str, ext: &str) -> PathBuf {
@@ -263,11 +277,16 @@ fn run_headless(action: HeadlessAction, no_reveal: bool) -> Option<(Vec<PathBuf>
                 Err(e) => Some((existing, Some(format!("快速压缩失败: {e}")))),
             }
         }
+        HeadlessAction::RegisterDefault => match win_assoc::register_as_default() {
+            Ok(_) => None,
+            Err(e) => Some((Vec::new(), Some(format!("设置默认程序失败: {e}")))),
+        },
     }
 }
 
 fn main() -> eframe::Result<()> {
-    let (headless, parsed_paths, no_reveal, mode_override, theme_override) = parse_args();
+    let (headless, parsed_paths, no_reveal, open_settings, mode_override, theme_override) =
+        parse_args();
     let (startup_paths, startup_notice) = if let Some(action) = headless {
         match run_headless(action, no_reveal) {
             None => return Ok(()),
@@ -299,6 +318,7 @@ fn main() -> eframe::Result<()> {
                 cc,
                 startup_paths,
                 startup_notice,
+                open_settings,
                 mode_override,
                 theme_override,
             )))

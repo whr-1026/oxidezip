@@ -2,6 +2,20 @@
 
 All notable changes to OxideZip are documented in this file.
 
+## [0.7.0] - 2026-12-31
+
+### Added — 1-Click Default System Archiver in Settings
+- **Native Win32 per-user association module (`crates/oxidezip-gui/src/win_assoc.rs`)**:
+  - Added pure-Rust HKCU registration via `windows-sys 0.61.2` (`RegCreateKeyExW`, `RegSetValueExW`, `RegQueryValueExW`, `RegDeleteTreeW`, `RegDeleteValueW`, `SHChangeNotify`) — zero UAC prompt, zero console flash, works standalone from `oxidezip-gui.exe`.
+  - Registers `OxideZip.Archive` ProgID, `Applications\oxidezip-gui.exe` Open-With, `Capabilities` / `RegisteredApplications`, immediate HKCU defaults for all 16 archive extensions (`.zip`, `.7z`, `.oxz`, `.tar`, `.gz`, `.tgz`, `.zst`, `.tzst`, `.xz`, `.txz`, `.bz2`, `.tbz2`, `.cbz`, `.whl`, `.jar`, `.001`), and Explorer right-click quick actions.
+  - Strictly respects Windows 10/11 `UserChoice` protection (read-only status detection; never modifies/spoofs hashes). When another app owns `.zip`, launches Microsoft's official `ms-settings:defaultapps?registeredAppUser=OxideZip` deep link for 1-click user confirmation.
+  - Safe `unregister_default()` cleans all OxideZip keys and clears `HKCU\Software\Classes\<ext>` `(Default)` only when it equals `OxideZip.Archive`.
+- **Settings dialog UI (`app.rs`, `main.rs`)**:
+  - Added **`系统默认解压途径`** section (visible in both Customer Mode and Developer Mode) with live color-coded status, **`一键设为本机默认解压程序`**, **`系统默认应用`**, **`刷新`**, and **`取消关联`** buttons, plus automatic status refresh when the window regains focus.
+  - Added `--register-default` (headless Win32 registration) and `--open-settings` CLI flags.
+- **Synced script (`scripts/install-context-menu.ps1`)**: also sets/safely cleans `HKCU\Software\Classes\<ext>` `(Default)` to match `win_assoc.rs`.
+- **Tests & size gate**: **27/27 tests PASS** (including 4 new `win_assoc` unit tests), `oxidezip-gui.exe` = **`4.73 MiB (4,963,840 B)`** (`36,160 B` headroom under `5,000,000 B`).
+
 ## [0.6.0] - 2026-12-31
 
 ### Added & Redesigned — Tactile Borderless Chrome & Hover Feedback

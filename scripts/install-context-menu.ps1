@@ -51,6 +51,13 @@ if ($Uninstall) {
         Remove-ItemProperty -LiteralPath $regAppsKey -Name 'OxideZip' -ErrorAction SilentlyContinue
     }
     foreach ($ext in $extensions) {
+        $extKey = "HKCU:\Software\Classes\$ext"
+        if (Test-Path -LiteralPath $extKey) {
+            $curDef = (Get-ItemProperty -LiteralPath $extKey -Name '(Default)' -ErrorAction SilentlyContinue).'(Default)'
+            if ($curDef -eq $progId) {
+                Remove-ItemProperty -LiteralPath $extKey -Name '(Default)' -ErrorAction SilentlyContinue
+            }
+        }
         $owp = "HKCU:\Software\Classes\$ext\OpenWithProgids"
         if (Test-Path -LiteralPath $owp) {
             Remove-ItemProperty -LiteralPath $owp -Name $progId -ErrorAction SilentlyContinue
@@ -114,7 +121,10 @@ Ensure-RegKey "$capKey\FileAssociations"
 Set-ItemProperty -LiteralPath $capKey -Name 'ApplicationName' -Value 'OxideZip'
 Set-ItemProperty -LiteralPath $capKey -Name 'ApplicationDescription' -Value '极速多核 Rust 压缩与解压客户端（支持 ZIP、7Z、OXZ、TAR.ZST 等 12 种格式）'
 foreach ($ext in $extensions) {
-    $owp = "HKCU:\Software\Classes\$ext\OpenWithProgids"
+    $extKey = "HKCU:\Software\Classes\$ext"
+    Ensure-RegKey $extKey
+    Set-ItemProperty -LiteralPath $extKey -Name '(Default)' -Value $progId -Type String
+    $owp = "$extKey\OpenWithProgids"
     Ensure-RegKey $owp
     Set-ItemProperty -LiteralPath $owp -Name $progId -Value '' -Type String
     Set-ItemProperty -LiteralPath "$capKey\FileAssociations" -Name $ext -Value $progId -Type String

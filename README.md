@@ -2,22 +2,22 @@
 
 # OxideZip
 
-**无边框流畅交互 · 圆角胶囊悬停反馈 · 双模式多核压缩客户端（4.72 MiB）**
+**无边框流畅交互 · 一键设为系统默认 · 双模式多核压缩客户端（4.73 MiB）**
 
-**A tactile, borderless, dual-mode, multi-core compression & decompression suite written in Rust — smooth animated rounded-pill hover feedback, crimson close pill, vector icons, warm-obsidian Dark & crisp Light themes, strictly `< 5 MB`.**
+**A tactile, borderless, dual-mode, multi-core compression & decompression suite written in Rust — 1-click Windows default archiver registration in Settings, smooth animated rounded-pill hover feedback, crimson close pill, vector icons, warm-obsidian Dark & crisp Light themes, strictly `< 5 MB`.**
 
 [![Rust](https://img.shields.io/badge/Rust-1.101%2B-orange?logo=rust)](https://www.rust-lang.org/)
-[![Client Size](https://img.shields.io/badge/GUI%20Size-4.72%20MiB-107c10)](#体积对比)
+[![Client Size](https://img.shields.io/badge/GUI%20Size-4.73%20MiB-107c10)](#体积对比)
 [![Speed vs Bandizip](https://img.shields.io/badge/ZIP%20Compress-3.7%C3%97%20vs%20Bandizip-0067c0)](#横向对比与实测基准)
 [![Formats](https://img.shields.io/badge/Formats-12%20%2B%20Split%20.001-0067c0)](#支持格式)
 [![License](https://img.shields.io/badge/License-MIT-555555)](LICENSE)
 [![CI](https://github.com/whr-1026/oxidezip/actions/workflows/ci.yml/badge.svg)](https://github.com/whr-1026/oxidezip/actions)
 
-[界面与交互预览](#界面与交互预览) · [横向对比与实测基准](#横向对比与实测基准) · [功能清单](#功能清单) · [支持格式](#支持格式) · [快速开始](#快速开始) · [下载 v0.6.0](https://github.com/whr-1026/oxidezip/releases/latest)
+[界面与交互预览](#界面与交互预览) · [横向对比与实测基准](#横向对比与实测基准) · [功能清单](#功能清单) · [支持格式](#支持格式) · [快速开始](#快速开始) · [下载 v0.7.0](https://github.com/whr-1026/oxidezip/releases/latest)
 
 <br />
 
-<img src="docs/images/gui-showcase.png" width="800" alt="OxideZip v0.6.0 — 客户模式浅色（默认，无边框流畅交互）" />
+<img src="docs/images/gui-showcase.png" width="800" alt="OxideZip — 客户模式浅色（默认，无边框流畅交互）" />
 
 </div>
 
@@ -26,7 +26,17 @@
 <a id="界面与交互预览"></a>
 ## 界面与交互预览 / Tactile UI Showcase
 
-### 1. v0.6.0 交互与质感全面升级
+### 1. v0.7.0 设置内一键设为本机默认解压程序
+- **一键默认关联（零 UAC · 零黑框）**：打开 **「设置」→「系统默认解压途径」**，点击 **`一键设为本机默认解压程序`**，即可通过原生 Win32 注册表 API 为 `.zip/.7z/.oxz/.tar/.gz/.zst/.001` 等 **16 种常见格式**与资源管理器右键快捷菜单完成当前用户（HKCU）注册。
+- **遵循 Windows 10/11 官方安全机制**：实时检测 `.zip` 的系统 `UserChoice` 归属（绝不篡改或伪造哈希）；若当前由其他软件接管，自动跳转至 Windows「默认应用」页面，轻点一次 **「设为默认值」** 即可完成接管，切回窗口自动刷新状态。
+- **一键管理**：同时提供 **「系统默认应用」**、**「刷新」** 与 **「取消关联」** 按钮（卸载时仅清理属于 `OxideZip.Archive` 的条目，绝不覆盖其他软件）。
+- **命令行支持**：`oxidezip-gui.exe --register-default`（无窗注册）、`oxidezip-gui.exe --open-settings`（启动即打开设置页）。
+
+<p align="center">
+  <img src="docs/images/gui-settings.png" width="760" alt="OxideZip v0.7.0 — 设置内一键设为本机默认解压程序" />
+</p>
+
+### 2. 无边框流畅交互与双模式界面
 - **自定义无边框现代标题栏**：支持拖拽移动、双击最大化、8 方向边缘缩放，右上角配备 **`客户 | 开发` 凹槽分段胶囊开关**、浅色/暖黑深色切换图标、设置图标以及**悬停渐变为醒目红色圆角胶囊的关闭按钮**。
 - **全控件平滑悬停与按压反馈**：所有工具栏按钮、窗口控制键、弹窗关闭键、面包屑、表头排序、文件卡片行及欢迎页主按钮均接入 `animate_bool_responsive`（140ms 缓动）与 `PointingHand` 小手指针。
 - **纯矢量单色图标**：零位图模糊、零系统 Emoji 豆腐块，DPI 无损缩放的文件夹、文档、闪电、校验、测速、齿轮滑块、新月/太阳图标。
@@ -47,9 +57,9 @@
 
 ### 综合能力与竞争优势对比
 
-| 维度 | **OxideZip v0.6.0** | **Bandizip 7.42** | **WinRAR** |
+| 维度 | **OxideZip v0.7.0** | **Bandizip 7.42** | **WinRAR** |
 | :--- | :--- | :--- | :--- |
-| **客户端体积 / 安装占用** | **4.72 MiB** 单文件便携（免安装） | ~23.13 MiB（本机实测安装目录） | 独立安装包 + 注册组件 |
+| **客户端体积 / 安装占用** | **4.73 MiB** 单文件便携（免安装） | ~23.13 MiB（本机实测安装目录） | 独立安装包 + 注册组件 |
 | **上手门槛 / 双模式** | **顶部 `客户 \| 开发` 胶囊一键切换** | 单一专业界面 | 单一传统界面 |
 | **交互质感 / 主题** | **无边框流畅悬停胶囊 + 浅色/暖黑深色双主题** | 传统 Win32 界面 | 传统 Win32 界面 |
 | **授权 / 广告 / 弹窗** | **MIT 开源免费 · 零广告 · 零弹窗** | 免费版含广告，专业版付费 | 40 天试用弹窗，付费授权 |
