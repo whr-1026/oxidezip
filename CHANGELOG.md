@@ -2,6 +2,29 @@
 
 All notable changes to OxideZip are documented in this file.
 
+## [1.1.0] - 2027-01-02
+
+### Performance & Reliability — Turbo Multi-Core Solid `.7z` & Multi-Threaded `.tar.xz`
+- **Rewritten `.7z` engine (`sevenz_fmt.rs`)**:
+  - Multi-core parallel solid block compression via Rayon + `sevenz_rust2::prepare_block()` / `push_prepared_block()` in memory-bounded `64 MiB` waves.
+  - Solid sorting by `(extension, path)` for optimal cross-file LZMA2 compression ratio.
+  - High-Speed Archiving: incompressible media extensions route to `EncoderMethod::COPY` when `auto_store_incompressible` is enabled (or all files at `level == 0`).
+  - Fixed coder ordering to `[AesEncoderOptions, codec]` so encrypted `.7z` archives compress **before** AES-256 encryption.
+  - Fixed critical `dist overflow` bug at L5/L6 (`preset 3`) by adding `quantize_dict_size()` rounding LZMA2 dictionary size up to an exact power of two so `sevenz-rust2`'s 6-bit property header encodes the dictionary losslessly.
+  - Parallel multi-block `.7z` extraction via `BlockDecoder::new(1, block_idx, ...)` + multi-threaded single-block decode while preserving all Zip Slip / ADS / reserved name / Zip Bomb guards.
+- **Multi-threaded `.tar.xz` / `.xz` (`single_fmt.rs`)**: upgraded `make_stream_writer` to `lzma_rust2::XzWriterMt` (4 MiB block size, up to 16 threads) with smart preset mapping.
+- **Headless 1-click `.7z` (`oxidezip-gui/src/main.rs`)**: added `--quick-7z` quick action.
+- **8-format built-in benchmark (`bench.rs`, `app.rs`)**: added `ZIP (Zstd MT)` and renamed `7Z (LZMA2 Solid MT)` and `TAR.XZ (LZMA2 MT)`.
+- **Strict `< 5 MB` size gate preserved with `lzma-rust2 opt-level = 2`**: stripped unused default `zstd` C features (`legacy`, `arrays`, `zdict_builder`) in `Cargo.toml` — `oxidezip-gui.exe` = **`4.77 MiB (4,999,168 B)`**, `oxidezip.exe` = **`2.00 MiB (2,097,664 B)`**.
+- **Measured 32-core speedups**:
+  - Built-in ~2 MiB benchmark: `7Z` **`2.0 → 97.3 MB/s (48.7×)`**, `TAR.XZ` **`1.8 → 45.5 MB/s (25.3×)`**.
+  - Mixed `54.17 MiB` vs Bandizip 7.42: `.7z L5` **`224.6 ms (241.2 MB/s)` vs `3,190.9 ms (17.0 MB/s)` (14.21× faster)**; `.zip Deflate L6` **`102.2 ms (529.8 MB/s)` (3.40× faster)**; `.zip Zstd L3` **`103.0 ms (525.7 MB/s)` (3.37× faster & smaller)**.
+  - Pure source `42.45 MiB` vs Bandizip 7.42: `.7z L5` **`147.3 ms (288.1 MB/s)` vs `2,611.3 ms (16.3 MB/s)` (17.73× faster)**; `.zip Zstd L3` **`73.5 ms (577.2 MB/s)` (3.55× faster & ~½ size)**.
+- **Tests & Interop**: **33/33 tests PASS** (including `parallel_solid_7z_mixed_and_encrypted_roundtrip` and `sevenz_non_power_of_two_dict_and_bench_smoke`), `clippy -D warnings` 0 warnings, and exhaustive `L0`–`L9` + mixed/source `.7z` & `.zip` pass Bandizip `bz.exe t -y` (`exit 0`).
+
+### Documentation — Language-Selectable READMEs
+- Replaced interleaved bilingual `README.md` with pure-Chinese **`README.md`** and pure-English **`README.en.md`** connected by a top language switcher (`简体中文 | English`), sharpening selling points and positioning as an open-source Bandizip alternative.
+
 ## [1.0.1] - 2026-12-31
 
 ### Improved — Smart Official Win32 Default Archiver Association

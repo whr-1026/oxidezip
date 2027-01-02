@@ -3216,7 +3216,7 @@ impl OxideZipApp {
                         });
                 } else {
                     ui.label(
-                        RichText::new("点击上方按钮，一键实测本机 7 种压缩格式的吞吐与压缩率。")
+                        RichText::new("点击上方按钮，一键实测本机 8 种压缩格式的吞吐与压缩率。")
                             .size(12.0)
                             .color(p.text_muted),
                     );

@@ -87,6 +87,7 @@ fn parse_args() -> (
             "--register-default" => mode = Some("register-default"),
             "--smart-extract" => mode = Some("smart-extract"),
             "--quick-zip" => mode = Some("quick-zip"),
+            "--quick-7z" => mode = Some("quick-7z"),
             "--quick-oxz" => mode = Some("quick-oxz"),
             "--customer" => mode_override = Some(AppMode::Customer),
             "--dev" => mode_override = Some(AppMode::Developer),
@@ -114,6 +115,10 @@ fn parse_args() -> (
         }
         Some("quick-zip") if !paths.is_empty() => Some(HeadlessAction::QuickCompress(
             ArchiveFormat::Zip,
+            paths.clone(),
+        )),
+        Some("quick-7z") if !paths.is_empty() => Some(HeadlessAction::QuickCompress(
+            ArchiveFormat::SevenZ,
             paths.clone(),
         )),
         Some("quick-oxz") if !paths.is_empty() => Some(HeadlessAction::QuickCompress(

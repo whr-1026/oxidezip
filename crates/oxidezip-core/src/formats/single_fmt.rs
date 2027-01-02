@@ -14,9 +14,10 @@ use bzip2::read::MultiBzDecoder;
 use bzip2::write::BzEncoder;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
-use lzma_rust2::{XzOptions, XzReader, XzWriter};
+use lzma_rust2::{XzOptions, XzReader, XzWriter, XzWriterMt};
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -58,10 +59,25 @@ pub fn make_stream_writer<'a>(
             Ok(Box::new(enc.auto_finish()))
         }
         ArchiveFormat::Xz | ArchiveFormat::TarXz => {
-            let opts = XzOptions::with_preset(lvl as u32);
-            let enc = XzWriter::new(writer, opts)
-                .map_err(|e| OxideError::Codec(format!("xz encoder error: {e}")))?;
-            Ok(Box::new(enc.auto_finish()))
+            let preset = match lvl {
+                0..=2 => 1,
+                3 | 4 => 2,
+                5 | 6 => 3,
+                7 | 8 => 5,
+                _ => 7,
+            };
+            let mut opts = XzOptions::with_preset(preset);
+            let t = effective_threads(threads).min(16) as u32;
+            if t > 1 {
+                opts.set_block_size(NonZeroU64::new(4 * 1024 * 1024));
+                let enc = XzWriterMt::new(writer, opts, t)
+                    .map_err(|e| OxideError::Codec(format!("xz mt encoder error: {e}")))?;
+                Ok(Box::new(enc.auto_finish()))
+            } else {
+                let enc = XzWriter::new(writer, opts)
+                    .map_err(|e| OxideError::Codec(format!("xz encoder error: {e}")))?;
+                Ok(Box::new(enc.auto_finish()))
+            }
         }
         ArchiveFormat::Bz2 | ArchiveFormat::TarBz2 => Ok(Box::new(BzEncoder::new(
             writer,

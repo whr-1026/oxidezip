@@ -1039,3 +1039,140 @@ fn security_blocks_crafted_malicious_oxz_index_bounds() {
         Err(OxideError::CorruptedArchive(_))
     ));
 }
+
+#[test]
+fn parallel_solid_7z_mixed_and_encrypted_roundtrip() {
+    let tmp = TempDir::new().unwrap();
+    let cancel = CancelToken::new();
+    let src = tmp.path().join("mixed7z");
+    fs::create_dir_all(&src).unwrap();
+
+    // Compressible source files across multiple extensions + sizes to trigger parallel solid blocks.
+    let code_body =
+        "pub fn oxide_fast_7z(x: usize) -> usize { x.wrapping_mul(2654435761) }\n".repeat(1200);
+    let txt_body =
+        "OxideZip solid 7z multi-core compression verification text line.\n".repeat(1500);
+    for i in 0..16 {
+        fs::write(src.join(format!("mod_{i:02}.rs")), code_body.as_bytes()).unwrap();
+        fs::write(src.join(format!("doc_{i:02}.txt")), txt_body.as_bytes()).unwrap();
+    }
+    // Incompressible pseudo-random media files routed to High-Speed COPY bucket.
+    let mut rng_state = 0x1234_5678_9ABC_DEF0u64;
+    let mut media = vec![0u8; 64 * 1024];
+    for b in &mut media {
+        rng_state ^= rng_state << 13;
+        rng_state ^= rng_state >> 7;
+        rng_state ^= rng_state << 17;
+        *b = (rng_state & 0xFF) as u8;
+    }
+    for i in 0..4 {
+        fs::write(src.join(format!("pic_{i}.jpg")), &media).unwrap();
+    }
+    fs::write(src.join("empty.txt"), b"").unwrap();
+
+    // 1. Plain parallel solid .7z with auto-store COPY bucket
+    let out_7z = tmp.path().join("solid_mixed.7z");
+    let opts = CompressOptions {
+        format: Some(ArchiveFormat::SevenZ),
+        level: 5,
+        threads: 4,
+        auto_store_incompressible: true,
+        ..Default::default()
+    };
+    compress(std::slice::from_ref(&src), &out_7z, &opts, None, &cancel).unwrap();
+    assert!(test_archive(&out_7z, None, None, &cancel).unwrap().ok);
+    let ext_dir = tmp.path().join("ext_solid");
+    extract(&out_7z, &ext_dir, &ExtractOptions::default(), None, &cancel).unwrap();
+    assert_dir_equal(&src, &ext_dir.join("mixed7z"));
+
+    // 2. Encrypted parallel solid .7z (LZMA2 BEFORE AES-256 + header encryption)
+    let enc_7z = tmp.path().join("solid_enc.7z");
+    let enc_opts = CompressOptions {
+        format: Some(ArchiveFormat::SevenZ),
+        level: 5,
+        threads: 4,
+        password: Some("OxideSecret!2027".to_string()),
+        auto_store_incompressible: true,
+        ..Default::default()
+    };
+    compress(
+        std::slice::from_ref(&src),
+        &enc_7z,
+        &enc_opts,
+        None,
+        &cancel,
+    )
+    .unwrap();
+    // Must compress text significantly BEFORE encrypting (not stay ~raw size!).
+    let raw_size: u64 = 16 * (code_body.len() + txt_body.len()) as u64 + 4 * media.len() as u64;
+    let enc_size = fs::metadata(&enc_7z).unwrap().len();
+    assert!(
+        enc_size < raw_size / 2,
+        "Expected encrypted 7z to compress before AES: enc_size={enc_size}, raw_size={raw_size}"
+    );
+    assert!(matches!(
+        list(&enc_7z, None),
+        Err(OxideError::PasswordRequired)
+    ));
+    assert!(matches!(
+        test_archive(&enc_7z, Some("wrong"), None, &cancel),
+        Err(OxideError::InvalidPassword)
+    ));
+    assert!(
+        test_archive(&enc_7z, Some("OxideSecret!2027"), None, &cancel)
+            .unwrap()
+            .ok
+    );
+    let ext_enc = tmp.path().join("ext_enc");
+    extract(
+        &enc_7z,
+        &ext_enc,
+        &ExtractOptions {
+            password: Some("OxideSecret!2027".to_string()),
+            ..Default::default()
+        },
+        None,
+        &cancel,
+    )
+    .unwrap();
+    assert_dir_equal(&src, &ext_enc.join("mixed7z"));
+}
+
+#[test]
+fn sevenz_non_power_of_two_dict_and_bench_smoke() {
+    let cancel = CancelToken::new();
+    let results = oxidezip_core::run_benchmark(None, 6, 0, &cancel).unwrap();
+    assert_eq!(results.len(), 8);
+    for r in &results {
+        assert!(r.compressed_bytes > 0, "empty output for {}", r.label);
+    }
+
+    // Explicitly guard non-power-of-two single-file 7z compression at preset 3 (L5/L6)
+    let tmp = TempDir::new().unwrap();
+    let mut log = String::new();
+    for i in 0..3_000u32 {
+        log.push_str(&format!(
+            "2026-12-30T23:00:00Z INFO oxidezip::engine chunk={i} packed={} saved=72.4%\n",
+            i * 37
+        ));
+    }
+    let log_path = tmp.path().join("engine.log");
+    fs::write(&log_path, log.as_bytes()).unwrap();
+    let out_7z = tmp.path().join("non_pow2.7z");
+    for lvl in [5u8, 6u8] {
+        compress(
+            std::slice::from_ref(&log_path),
+            &out_7z,
+            &CompressOptions {
+                format: Some(ArchiveFormat::SevenZ),
+                level: lvl,
+                threads: 4,
+                ..Default::default()
+            },
+            None,
+            &cancel,
+        )
+        .unwrap();
+        assert!(test_archive(&out_7z, None, None, &cancel).unwrap().ok);
+    }
+}

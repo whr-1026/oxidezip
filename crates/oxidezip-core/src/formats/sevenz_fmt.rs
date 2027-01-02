@@ -1,11 +1,16 @@
-//! Pure-Rust 7-Zip (`.7z`) handling powered by `sevenz-rust2` with LZMA2 multi-threaded
-//! compression, AES-256 encryption, and strict Zip Slip / Zip Bomb protection.
+//! High-speed pure-Rust 7-Zip (`.7z`) engine powered by `sevenz-rust2`:
+//! - Parallel multi-block solid LZMA2 compression (`prepare_block` + `push_prepared_block`)
+//! - Solid sorting by `(extension, path)` for optimal compression ratio
+//! - High-Speed Archiving (`EncoderMethod::COPY`) for incompressible media extensions
+//! - Proper coder order (`[AES-256, LZMA2]`) so encrypted `.7z` compresses BEFORE encrypting
+//! - Parallel multi-block extraction via `BlockDecoder` + multi-threaded single-block decode
+//! - Strict Zip Slip / NTFS ADS / Windows reserved name / Zip Bomb protection.
 
 use crate::error::{OxideError, Result};
 use crate::format::ArchiveFormat;
 use crate::options::{
-    clamp_level, effective_threads, ArchiveEntry, CancelToken, CompressOptions, ExtractOptions,
-    OperationSummary, ProgressCallback, ProgressEvent, TestResult,
+    clamp_level, effective_threads, is_incompressible_extension, ArchiveEntry, CancelToken,
+    CompressOptions, ExtractOptions, OperationSummary, ProgressCallback, ProgressEvent, TestResult,
 };
 use crate::security::{
     copy_limited, copy_limited_with_buf, normalize_entry_path, resolve_overwrite_path,
@@ -14,15 +19,25 @@ use crate::security::{
 };
 use crate::smart_extract::determine_extract_root;
 use crate::walk::collect_inputs;
+use rayon::prelude::*;
 use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
 use sevenz_rust2::{
-    ArchiveEntry as SzEntry, ArchiveReader, ArchiveWriter, EncoderConfiguration,
-    Error as SevenZError, NtTime, Password,
+    prepare_block, ArchiveEntry as SzEntry, ArchiveReader, ArchiveWriter, BlockDecoder,
+    EncoderConfiguration, EncoderMethod, Error as SevenZError, NtTime, Password, PreparedBlock,
+    SourceReader,
 };
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+const MAX_WAVE_RAW_BYTES: u64 = 64 * 1024 * 1024;
+const MIN_SOLID_BLOCK_BYTES: u64 = 512 * 1024;
+const MAX_SOLID_BLOCK_BYTES: u64 = 16 * 1024 * 1024;
+const MIN_DICT_BYTES: u32 = 64 * 1024;
 
 fn map_sz_error(err: SevenZError) -> OxideError {
     match err {
@@ -45,7 +60,6 @@ fn map_sz_error(err: SevenZError) -> OxideError {
 }
 
 fn unix_to_nt_time(unix: i64) -> NtTime {
-    // Windows NT FILETIME counts 100-ns intervals since 1601-01-01T00:00:00Z.
     const UNIX_TO_NT_EPOCH: u64 = 116_444_736_000_000_000;
     let ticks = (unix.max(0) as u64)
         .saturating_mul(10_000_000)
@@ -67,6 +81,77 @@ fn make_password(password: Option<&str>) -> Password {
     }
 }
 
+/// Smart LZMA2 preset mapping tuned for high multi-core throughput AND strong solid ratio.
+/// Returns `(lzma2_preset, max_dict_bytes)`.
+fn map_lzma2_preset(level: u8) -> (u32, u32) {
+    match clamp_level(level) {
+        0..=2 => (1, 1024 * 1024),
+        3 | 4 => (2, 2 * 1024 * 1024),
+        5 | 6 => (3, 4 * 1024 * 1024),
+        7 | 8 => (5, 8 * 1024 * 1024),
+        _ => (7, 16 * 1024 * 1024),
+    }
+}
+
+/// Round LZMA2 dictionary size up to an exact power of two so `sevenz-rust2`'s
+/// 6-bit LZMA2 property header encodes the exact dictionary size with zero truncation.
+fn quantize_dict_size(raw_bytes: u64, min_dict: u32, max_dict: u32) -> u32 {
+    let clamped = raw_bytes.clamp(min_dict as u64, max_dict as u64) as u32;
+    clamped.next_power_of_two().clamp(min_dict, max_dict)
+}
+
+/// Wrap codec configuration with AES-256 outermost so plaintext is compressed BEFORE encryption.
+fn wrap_with_aes(codec: EncoderConfiguration, password: Option<&str>) -> Vec<EncoderConfiguration> {
+    if let Some(pw) = password.filter(|p| !p.is_empty()) {
+        vec![AesEncoderOptions::new(Password::from(pw)).into(), codec]
+    } else {
+        vec![codec]
+    }
+}
+
+fn build_sz_file_entry(name: &str, size: u64, modified: Option<i64>) -> SzEntry {
+    let mut meta = SzEntry::new_file(name);
+    meta.size = size;
+    meta.has_stream = size > 0;
+    if let Some(ts) = modified {
+        meta.last_modified_date = unix_to_nt_time(ts);
+        meta.has_last_modified_date = true;
+    }
+    meta
+}
+
+struct SevenzFileItem {
+    name: String,
+    disk_path: PathBuf,
+    size: u64,
+    modified: Option<i64>,
+    ext_key: String,
+}
+
+fn partition_solid_blocks(
+    files: Vec<SevenzFileItem>,
+    target_bytes: u64,
+) -> Vec<Vec<SevenzFileItem>> {
+    let mut blocks: Vec<Vec<SevenzFileItem>> = Vec::new();
+    let mut cur: Vec<SevenzFileItem> = Vec::new();
+    let mut cur_bytes = 0u64;
+
+    for item in files {
+        let item_sz = item.size;
+        if !cur.is_empty() && cur_bytes.saturating_add(item_sz) > target_bytes {
+            blocks.push(cur);
+            cur = Vec::new();
+            cur_bytes = 0;
+        }
+        cur_bytes = cur_bytes.saturating_add(item_sz);
+        cur.push(item);
+    }
+    if !cur.is_empty() {
+        blocks.push(cur);
+    }
+    blocks
+}
+
 pub fn compress(
     inputs: &[PathBuf],
     output: &Path,
@@ -82,6 +167,10 @@ pub fn compress(
         options.follow_symlinks,
     )?;
     let bytes_total: u64 = entries.iter().map(|e| e.size).sum();
+    let total_count = entries.len();
+    let lvl = clamp_level(options.level);
+    let threads = effective_threads(options.threads);
+    let pw = options.password.as_deref().filter(|p| !p.is_empty());
 
     if let Some(parent) = output.parent() {
         if !parent.as_os_str().is_empty() {
@@ -89,27 +178,13 @@ pub fn compress(
         }
     }
 
-    let mut sz = ArchiveWriter::create(output).map_err(map_sz_error)?;
-    let lvl = clamp_level(options.level) as u32;
-    let threads = effective_threads(options.threads) as u32;
-    let block_size = (bytes_total / (threads as u64).max(1)).clamp(1024 * 1024, 16 * 1024 * 1024);
-    let lzma2 = if threads > 1 {
-        Lzma2Options::from_level_mt(lvl, threads, block_size)
-    } else {
-        Lzma2Options::from_level(lvl)
-    };
+    // 3-bucket partition: dirs/empty files, stored (COPY) incompressible media, and solid-sorted compressible files.
+    let mut dir_and_empty: Vec<SzEntry> = Vec::new();
+    let mut stored_files: Vec<SevenzFileItem> = Vec::new();
+    let mut comp_files: Vec<SevenzFileItem> = Vec::new();
+    let mut comp_bytes = 0u64;
 
-    let mut methods: Vec<EncoderConfiguration> = vec![lzma2.into()];
-    if let Some(ref pw) = options.password {
-        if !pw.is_empty() {
-            methods.push(AesEncoderOptions::new(Password::from(pw.as_str())).into());
-            sz.set_encrypt_header(true);
-        }
-    }
-    sz.set_content_methods(methods);
-
-    let mut done_bytes = 0u64;
-    for (idx, entry) in entries.iter().enumerate() {
+    for entry in entries {
         cancel.check()?;
         let safe_rel = sanitize_archive_path(&entry.archive_path)?;
         if safe_rel.as_os_str().is_empty() {
@@ -127,37 +202,209 @@ pub fn compress(
                 meta.last_modified_date = unix_to_nt_time(ts);
                 meta.has_last_modified_date = true;
             }
-            sz.push_archive_entry(meta, None::<File>)
-                .map_err(map_sz_error)?;
+            dir_and_empty.push(meta);
+        } else if entry.size == 0 {
+            dir_and_empty.push(build_sz_file_entry(&name, 0, entry.modified));
         } else {
-            let mut meta = SzEntry::new_file(&name);
-            meta.size = entry.size;
-            meta.has_stream = entry.size > 0;
-            if let Some(ts) = entry.modified {
-                meta.last_modified_date = unix_to_nt_time(ts);
-                meta.has_last_modified_date = true;
+            let ext_key = Path::new(&name)
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            let item = SevenzFileItem {
+                disk_path: entry.disk_path,
+                size: entry.size,
+                modified: entry.modified,
+                ext_key,
+                name,
+            };
+            if lvl == 0
+                || (options.auto_store_incompressible && is_incompressible_extension(&item.name))
+            {
+                stored_files.push(item);
+            } else {
+                comp_bytes = comp_bytes.saturating_add(item.size);
+                comp_files.push(item);
             }
-            let f = BufReader::with_capacity(128 * 1024, File::open(&entry.disk_path)?);
-            sz.push_archive_entry(meta, Some(f)).map_err(map_sz_error)?;
-            done_bytes += entry.size;
         }
+    }
 
+    // Solid sort by (extension, name) maximizes cross-file dictionary sharing.
+    comp_files.sort_by(|a, b| a.ext_key.cmp(&b.ext_key).then_with(|| a.name.cmp(&b.name)));
+
+    let mut sz = ArchiveWriter::create(output).map_err(map_sz_error)?;
+    let (preset, max_dict) = map_lzma2_preset(lvl);
+    let default_lzma_methods = wrap_with_aes(Lzma2Options::from_level(preset).into(), pw);
+    if pw.is_some() {
+        sz.set_encrypt_header(true);
+    }
+
+    let mut done_entries = 0usize;
+    let mut done_bytes = 0u64;
+
+    // 1. Push directories and empty files (no streams).
+    for meta in dir_and_empty {
+        cancel.check()?;
+        sz.push_archive_entry(meta, None::<File>)
+            .map_err(map_sz_error)?;
+        done_entries += 1;
+    }
+
+    // 2. High-Speed Archiving: store incompressible media or level=0 files with EncoderMethod::COPY.
+    if !stored_files.is_empty() {
+        let copy_methods = wrap_with_aes(EncoderConfiguration::new(EncoderMethod::COPY), pw);
+        sz.set_content_methods(copy_methods);
+
+        let mut metas = Vec::with_capacity(stored_files.len());
+        let mut readers = Vec::with_capacity(stored_files.len());
+        let mut last_name = String::new();
+        let mut stored_bytes = 0u64;
+        for item in stored_files {
+            cancel.check()?;
+            let f = BufReader::with_capacity(128 * 1024, File::open(&item.disk_path)?);
+            stored_bytes = stored_bytes.saturating_add(item.size);
+            last_name = item.name.clone();
+            metas.push(build_sz_file_entry(&item.name, item.size, item.modified));
+            readers.push(SourceReader::new(f));
+        }
+        let stored_count = metas.len();
+        sz.push_archive_entries(metas, readers)
+            .map_err(map_sz_error)?;
+        done_entries += stored_count;
+        done_bytes = done_bytes.saturating_add(stored_bytes);
         if let Some(ref cb) = progress {
             cb(ProgressEvent {
-                current_file: name,
-                entries_done: idx + 1,
-                entries_total: entries.len(),
+                current_file: last_name,
+                entries_done: done_entries,
+                entries_total: total_count,
                 bytes_processed: done_bytes,
                 bytes_total,
             });
         }
     }
 
+    // 3. Compress compressible files using parallel solid blocks when >= 2 files & multi-core.
+    if comp_files.len() == 1 || threads <= 1 {
+        for item in comp_files {
+            cancel.check()?;
+            let lzma2 = if threads > 1 && item.size >= 4 * 1024 * 1024 {
+                let dict = quantize_dict_size(item.size / threads as u64, 256 * 1024, max_dict);
+                let chunk = (item.size / threads as u64).max(dict as u64);
+                let mut opts = Lzma2Options::from_level_mt(preset, threads as u32, chunk);
+                opts.set_dictionary_size(dict);
+                opts
+            } else {
+                let dict = quantize_dict_size(item.size, MIN_DICT_BYTES, max_dict);
+                let mut opts = Lzma2Options::from_level(preset);
+                opts.set_dictionary_size(dict);
+                opts
+            };
+            sz.set_content_methods(wrap_with_aes(lzma2.into(), pw));
+
+            let meta = build_sz_file_entry(&item.name, item.size, item.modified);
+            let f = BufReader::with_capacity(128 * 1024, File::open(&item.disk_path)?);
+            sz.push_archive_entry(meta, Some(f)).map_err(map_sz_error)?;
+            done_entries += 1;
+            done_bytes = done_bytes.saturating_add(item.size);
+            if let Some(ref cb) = progress {
+                cb(ProgressEvent {
+                    current_file: item.name,
+                    entries_done: done_entries,
+                    entries_total: total_count,
+                    bytes_processed: done_bytes,
+                    bytes_total,
+                });
+            }
+        }
+    } else if !comp_files.is_empty() {
+        let num_blocks = threads.min(16).min(comp_files.len()).max(1);
+        let target_block_bytes =
+            (comp_bytes / num_blocks as u64).clamp(MIN_SOLID_BLOCK_BYTES, MAX_SOLID_BLOCK_BYTES);
+        let all_blocks = partition_solid_blocks(comp_files, target_block_bytes);
+
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads.min(16))
+            .build()
+            .map_err(|e| OxideError::Codec(format!("Failed to create 7z thread pool: {e}")))?;
+
+        let mut wave: Vec<Vec<SevenzFileItem>> = Vec::new();
+        let mut wave_bytes = 0u64;
+        let mut block_iter = all_blocks.into_iter().peekable();
+
+        while let Some(blk) = block_iter.next() {
+            let blk_bytes: u64 = blk.iter().map(|i| i.size).sum();
+            wave_bytes = wave_bytes.saturating_add(blk_bytes);
+            wave.push(blk);
+
+            let flush_now = wave_bytes >= MAX_WAVE_RAW_BYTES || block_iter.peek().is_none();
+            if !flush_now {
+                continue;
+            }
+            cancel.check()?;
+            let batch = std::mem::take(&mut wave);
+            wave_bytes = 0;
+
+            let prepared: Result<Vec<(PreparedBlock, u64, usize, String)>> = pool.install(|| {
+                batch
+                    .into_par_iter()
+                    .map(
+                        |block_files| -> Result<(PreparedBlock, u64, usize, String)> {
+                            cancel.check()?;
+                            let raw_sum: u64 = block_files.iter().map(|i| i.size).sum();
+                            let dict = quantize_dict_size(raw_sum, MIN_DICT_BYTES, max_dict);
+                            let mut lzma2 = Lzma2Options::from_level(preset);
+                            lzma2.set_dictionary_size(dict);
+                            let methods = Arc::new(wrap_with_aes(lzma2.into(), pw));
+
+                            let mut metas = Vec::with_capacity(block_files.len());
+                            let mut readers = Vec::with_capacity(block_files.len());
+                            let mut last_name = String::new();
+                            for item in &block_files {
+                                let f = BufReader::with_capacity(
+                                    64 * 1024,
+                                    File::open(&item.disk_path)?,
+                                );
+                                metas.push(build_sz_file_entry(
+                                    &item.name,
+                                    item.size,
+                                    item.modified,
+                                ));
+                                readers.push(SourceReader::new(f));
+                                last_name = item.name.clone();
+                            }
+                            let blk_count = metas.len();
+                            let pb =
+                                prepare_block(methods, metas, readers).map_err(map_sz_error)?;
+                            Ok((pb, raw_sum, blk_count, last_name))
+                        },
+                    )
+                    .collect()
+            });
+
+            for (pb, raw_sum, blk_count, last_name) in prepared? {
+                cancel.check()?;
+                sz.push_prepared_block(pb).map_err(map_sz_error)?;
+                done_entries += blk_count;
+                done_bytes = done_bytes.saturating_add(raw_sum);
+                if let Some(ref cb) = progress {
+                    cb(ProgressEvent {
+                        current_file: last_name,
+                        entries_done: done_entries,
+                        entries_total: total_count,
+                        bytes_processed: done_bytes,
+                        bytes_total,
+                    });
+                }
+            }
+        }
+    }
+
+    // Restore LZMA2+AES content methods before finish() so header encryption uses AES properly.
+    sz.set_content_methods(default_lzma_methods);
     sz.finish()?;
 
     Ok(OperationSummary {
         format: ArchiveFormat::SevenZ,
-        entries_processed: entries.len(),
+        entries_processed: total_count,
         bytes_in: bytes_total,
         bytes_out: fs::metadata(output)?.len(),
         elapsed_ms: start.elapsed().as_millis(),
@@ -214,8 +461,10 @@ pub fn extract_selected(
     cancel: &CancelToken,
 ) -> Result<OperationSummary> {
     let start = Instant::now();
-    let mut reader = ArchiveReader::open(archive_path, make_password(options.password.as_deref()))
-        .map_err(map_sz_error)?;
+    let pw = make_password(options.password.as_deref());
+    let mut reader = ArchiveReader::open(archive_path, pw.clone()).map_err(map_sz_error)?;
+    let threads = effective_threads(0);
+    reader.set_thread_count(threads as u32);
 
     let total = reader.archive().files.len();
     if total > options.max_entries {
@@ -239,6 +488,154 @@ pub fn extract_selected(
     let canon_root = fs::canonicalize(&root)?;
 
     let budget = BudgetTracker::new(options.max_total_size);
+    let block_count = reader.archive().blocks.len();
+
+    // Fast path: parallel multi-block extraction when extracting the full archive across >= 2 blocks.
+    if selected.is_none() && block_count >= 2 && threads > 1 {
+        let archive = reader.archive();
+        let mut dirs_to_create: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut dest_paths: Vec<Option<PathBuf>> = vec![None; total];
+        let mut empty_files: Vec<PathBuf> = Vec::new();
+        let mut matched = 0usize;
+
+        for (idx, entry) in archive.files.iter().enumerate() {
+            cancel.check()?;
+            let rel = sanitize_archive_path(entry.name())?;
+            let Some(rel) = strip_leading_components(&rel, options.strip_components) else {
+                continue;
+            };
+            if rel.as_os_str().is_empty() {
+                continue;
+            }
+            matched += 1;
+            if entry.is_directory() {
+                if !flatten {
+                    dirs_to_create.insert(resolve_safe_destination_with_canon(
+                        &root,
+                        &canon_root,
+                        &rel,
+                    )?);
+                }
+            } else {
+                let target = if flatten {
+                    let Some(fname) = rel.file_name() else {
+                        continue;
+                    };
+                    resolve_safe_destination_with_canon(&root, &canon_root, Path::new(fname))?
+                } else {
+                    resolve_safe_destination_with_canon(&root, &canon_root, &rel)?
+                };
+                if let Some(parent) = target.parent() {
+                    dirs_to_create.insert(parent.to_path_buf());
+                }
+                if let Some(final_path) = resolve_overwrite_path(&target, options.overwrite)? {
+                    if !entry.has_stream || entry.size == 0 {
+                        empty_files.push(final_path);
+                    } else {
+                        dest_paths[idx] = Some(final_path);
+                    }
+                }
+            }
+        }
+
+        for dir in dirs_to_create {
+            fs::create_dir_all(dir)?;
+        }
+        for empty in empty_files {
+            if let Some(parent) = empty.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            File::create(empty)?;
+        }
+
+        let done_counter = AtomicUsize::new(0);
+        let bytes_counter = AtomicU64::new(0);
+        let workers = threads.min(8).min(block_count).max(1);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .map_err(|e| OxideError::Codec(format!("Failed to create 7z extract pool: {e}")))?;
+
+        pool.install(|| -> Result<()> {
+            (0..block_count)
+                .into_par_iter()
+                .try_for_each(|block_idx| -> Result<()> {
+                    cancel.check()?;
+                    let mut local_file =
+                        BufReader::with_capacity(64 * 1024, File::open(archive_path)?);
+                    let first_idx = archive.stream_map.block_first_file_index[block_idx];
+                    let decoder = BlockDecoder::new(1, block_idx, archive, &pw, &mut local_file);
+                    let mut copy_buf = vec![0u8; 64 * 1024];
+                    let mut local_cursor = 0usize;
+                    let mut loop_err: Option<OxideError> = None;
+
+                    let res = decoder.for_each_entries(&mut |entry, data_reader| {
+                        if cancel.is_cancelled() {
+                            loop_err = Some(OxideError::Cancelled);
+                            return Ok(false);
+                        }
+                        let file_idx = first_idx + local_cursor;
+                        local_cursor += 1;
+                        let target_opt = dest_paths.get(file_idx).and_then(|p| p.as_ref());
+                        if let Some(final_path) = target_opt {
+                            let step = (|| -> Result<u64> {
+                                if let Some(parent) = final_path.parent() {
+                                    fs::create_dir_all(parent)?;
+                                }
+                                let mut out =
+                                    BufWriter::with_capacity(64 * 1024, File::create(final_path)?);
+                                let n = copy_limited_with_buf(
+                                    data_reader,
+                                    &mut out,
+                                    &mut copy_buf,
+                                    &budget,
+                                    cancel,
+                                )?;
+                                out.flush()?;
+                                Ok(n)
+                            })();
+                            match step {
+                                Ok(n) => {
+                                    let done = done_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                                    let written = bytes_counter.fetch_add(n, Ordering::Relaxed) + n;
+                                    if let Some(ref cb) = progress {
+                                        cb(ProgressEvent {
+                                            current_file: entry.name().to_string(),
+                                            entries_done: done,
+                                            entries_total: total,
+                                            bytes_processed: written,
+                                            bytes_total,
+                                        });
+                                    }
+                                }
+                                Err(e) => {
+                                    loop_err = Some(e);
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                        Ok(true)
+                    });
+
+                    if let Some(e) = loop_err {
+                        return Err(e);
+                    }
+                    res.map_err(map_sz_error)?;
+                    Ok(())
+                })
+        })?;
+
+        return Ok(OperationSummary {
+            format: ArchiveFormat::SevenZ,
+            entries_processed: matched,
+            bytes_in: fs::metadata(archive_path)?.len(),
+            bytes_out: bytes_counter.load(Ordering::Relaxed),
+            elapsed_ms: start.elapsed().as_millis(),
+            output_path: root.display().to_string(),
+        });
+    }
+
+    // Standard single-block (multi-threaded LZMA2 decode enabled) or selective extraction path.
     let mut copy_buf = vec![0u8; 64 * 1024];
     let mut done = 0usize;
     let mut matched = 0usize;
@@ -353,6 +750,7 @@ pub fn test_archive(
 ) -> Result<TestResult> {
     let mut reader =
         ArchiveReader::open(archive_path, make_password(password)).map_err(map_sz_error)?;
+    reader.set_thread_count(effective_threads(0) as u32);
     let total = reader.archive().files.len();
     let budget = BudgetTracker::new(u64::MAX);
     let mut done = 0usize;
@@ -409,6 +807,7 @@ pub fn read_entry_bytes(
     let norm = normalize_entry_path(entry_path);
     let mut reader =
         ArchiveReader::open(archive_path, make_password(password)).map_err(map_sz_error)?;
+    reader.set_thread_count(effective_threads(0) as u32);
     let mut found: Option<Vec<u8>> = None;
 
     let res = reader.for_each_entries(|entry, data_reader| {

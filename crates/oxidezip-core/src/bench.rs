@@ -2,7 +2,7 @@
 
 use crate::error::Result;
 use crate::format::ArchiveFormat;
-use crate::options::{CancelToken, CompressOptions, ExtractOptions};
+use crate::options::{CancelToken, CompressOptions, ExtractOptions, ZipMethod};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -107,18 +107,43 @@ pub fn run_benchmark(
     };
     let original_bytes = dir_size(&target).max(1);
 
-    let formats: &[(ArchiveFormat, &str)] = &[
-        (ArchiveFormat::Oxz, "OXZ (Pure-Rust MT)"),
-        (ArchiveFormat::Zip, "ZIP (Deflate)"),
-        (ArchiveFormat::TarZst, "TAR.ZST (Zstd MT)"),
-        (ArchiveFormat::SevenZ, "7Z (LZMA2 MT)"),
-        (ArchiveFormat::TarGz, "TAR.GZ (Gzip)"),
-        (ArchiveFormat::TarBz2, "TAR.BZ2 (Bzip2)"),
-        (ArchiveFormat::TarXz, "TAR.XZ (LZMA2)"),
+    let formats: &[(ArchiveFormat, ZipMethod, &str)] = &[
+        (
+            ArchiveFormat::Oxz,
+            ZipMethod::Deflated,
+            "OXZ (Pure-Rust MT)",
+        ),
+        (ArchiveFormat::Zip, ZipMethod::Zstd, "ZIP (Zstd MT)"),
+        (
+            ArchiveFormat::Zip,
+            ZipMethod::Deflated,
+            "ZIP (Deflate SIMD)",
+        ),
+        (
+            ArchiveFormat::TarZst,
+            ZipMethod::Deflated,
+            "TAR.ZST (Zstd MT)",
+        ),
+        (
+            ArchiveFormat::SevenZ,
+            ZipMethod::Deflated,
+            "7Z (LZMA2 Solid MT)",
+        ),
+        (ArchiveFormat::TarGz, ZipMethod::Deflated, "TAR.GZ (Gzip)"),
+        (
+            ArchiveFormat::TarBz2,
+            ZipMethod::Deflated,
+            "TAR.BZ2 (Bzip2)",
+        ),
+        (
+            ArchiveFormat::TarXz,
+            ZipMethod::Deflated,
+            "TAR.XZ (LZMA2 MT)",
+        ),
     ];
 
     let mut results = Vec::with_capacity(formats.len());
-    for &(fmt, label) in formats {
+    for &(fmt, zmeth, label) in formats {
         if cancel.is_cancelled() {
             let _ = fs::remove_dir_all(&temp);
             return Err(crate::error::OxideError::Cancelled);
@@ -133,6 +158,7 @@ pub fn run_benchmark(
             format: Some(fmt),
             level,
             threads,
+            zip_method: zmeth,
             ..Default::default()
         };
         let t0 = Instant::now();
