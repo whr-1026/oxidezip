@@ -8,7 +8,7 @@
 //!
 //! Never modifies, deletes, or spoofs Windows `UserChoice` / `UserChoiceLatest` hashes.
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub const LEGACY_PROG_ID: &str = "OxideZip.Archive";
 
 pub const ARCHIVE_EXT_SPECS: &[(&str, &str)] = &[
