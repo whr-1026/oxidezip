@@ -257,6 +257,7 @@ struct FormatRow {
     multi_file: bool,
     encryption: bool,
     multithread: bool,
+    write: bool,
 }
 
 fn make_progress(enabled: bool) -> (Option<ProgressBar>, Option<ProgressCallback>) {
@@ -531,21 +532,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     multi_file: f.supports_multiple_files(),
                     encryption: f.supports_encryption(),
                     multithread: f.supports_multithread(),
+                    write: f.supports_compress(),
                 })
                 .collect();
             println!(
-                "{:<10} {:<10} {:<6} {:<6} {:<4} DESCRIPTION",
-                "FORMAT", "EXT", "MULTI", "AES", "MT"
+                "{:<10} {:<10} {:<6} {:<6} {:<4} {:<6} DESCRIPTION",
+                "FORMAT", "EXT", "MULTI", "AES", "MT", "WRITE"
             );
-            println!("{}", "-".repeat(72));
+            println!("{}", "-".repeat(80));
             for r in rows {
                 println!(
-                    "{:<10} .{:<9} {:<6} {:<6} {:<4} {}",
+                    "{:<10} .{:<9} {:<6} {:<6} {:<4} {:<6} {}",
                     r.id,
                     r.extension,
                     if r.multi_file { "yes" } else { "no" },
                     if r.encryption { "yes" } else { "no" },
                     if r.multithread { "yes" } else { "no" },
+                    if r.write { "yes" } else { "no" },
                     r.name
                 );
             }

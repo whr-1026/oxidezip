@@ -2,6 +2,27 @@
 
 All notable changes to OxideZip are documented in this file.
 
+## [1.3.0] - 2027-01-02
+
+### Pure-MIT RAR4/RAR5 Read-Only Support & All-Platform Green CI
+- **Pure-MIT, full-security `.rar` (RAR4 & RAR5) support (`rar_fmt.rs`, `tar_fmt.rs`, `format.rs`, `lib.rs`, `ops.rs`)**:
+  - Added `ArchiveFormat::Rar` (`.rar` / `.cbr`) with RAR4 (`Rar!\x1A\x07\x00`) and RAR5 (`Rar!\x1A\x07\x01\x00`) magic detection and read-only enforcement (`supports_compress() == false`).
+  - Streams native OS `bsdtar` (`libarchive`) output (`bsdtar -cf - --format=pax @<archive>`) with `CREATE_NO_WINDOW` directly into shared `tar_fmt` helpers (`list_from_reader`, `extract_selected_from_reader`, `test_from_reader`, `read_entry_from_reader`). Never lets `bsdtar` write directly to disk — every RAR entry receives full Zip Slip, NTFS ADS, reserved DOS name, symlink-skip, overwrite-policy, and Zip Bomb protection.
+  - Supports browsing, full/smart/selective/flat extraction, integrity testing, `F3` preview, and converting `.rar` → `.zip`/`.7z`/`.oxz`/…; maps encrypted/password stderr cleanly to `OxideError::PasswordRequired` and preserves errors on empty/failed streams.
+  - Never bundles RARLAB's non-MIT C++ `UnRAR` code; encrypted RAR5 headers are unsupported by system `libarchive`, and creating `.rar`/`.rev` remains exclusive to WinRAR.
+- **17-format Windows default archiver & GUI/CLI updates (`win_assoc.rs`, `app.rs`, `cli/main.rs`, `install-context-menu.ps1`)**:
+  - Added `.rar` (`OxideZip.rar`) to Windows default association pills (now **17 formats**), open-file dialog filter, and Explorer scripts.
+  - Filtered `RAR` out of Compress and Convert target dropdowns and disabled modify actions on read-only archives.
+  - Added `WRITE` column to `oxidezip formats` and updated `supports_multithread()` to reflect v1.2.0 multi-core `GZ/BZ2/XZ` support.
+- **Cross-platform GitHub Actions CI fixes (`ci.yml`, `win_assoc.rs`, `integration_tests.rs`)**:
+  - Canonicalized both sides of `extract_handles_empty_and_nonexistent_nested_dest` to fix Windows CI 8.3 short-path mismatch (`runneradmin` vs `RUNNER~1`).
+  - Gated `LEGACY_PROG_ID` and `prog_id_for_ext` with `#[cfg(any(windows, test))]` to resolve `dead_code` clippy errors on Ubuntu and macOS.
+  - Added `libarchive-tools` to Ubuntu CI dependencies so `bsdtar` runs real `.rar` tests on all 3 OSes.
+- **Tests & binary sizes**:
+  - Added pure-Rust `build_stored_rar4` integration test (`rar_detect_list_extract_preview_convert_and_security`) covering RAR5 magic detection, RAR4 round-trip, smart/selective/flat extraction, conversion to `.zip`, read-only rejection, Zip Slip blocking, and corrupt-stream error propagation.
+  - **36/36 tests PASS**, `clippy -D warnings` 0 warnings.
+  - **`oxidezip-gui.exe` = `4.61 MiB (4,835,328 B)`** (`164,672 B` under `5 MB`); **`oxidezip.exe` = `1.90 MiB (1,989,120 B)`**.
+
 ## [1.2.0] - 2027-01-02
 
 ### Hyper-Speed Edition — Sweeping Bandizip 7.42 in Both Compression & Extraction

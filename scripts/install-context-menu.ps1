@@ -8,6 +8,7 @@ $ErrorActionPreference = 'Stop'
 $extSpecs = [ordered]@{
     '.zip'  = 'ZIP 压缩包'
     '.7z'   = '7Z 压缩包'
+    '.rar'  = 'RAR 压缩包'
     '.oxz'  = 'OXZ 压缩包'
     '.tar'  = 'TAR 归档包'
     '.gz'   = 'GZIP 压缩包'
@@ -130,7 +131,7 @@ Set-ItemProperty -LiteralPath $appPathsKey -Name 'Path' -Value $exeDir
 # 2. Capabilities + dedicated per-extension ProgIDs
 Ensure-RegKey "$capKey\FileAssociations"
 Set-ItemProperty -LiteralPath $capKey -Name 'ApplicationName' -Value 'OxideZip'
-Set-ItemProperty -LiteralPath $capKey -Name 'ApplicationDescription' -Value '极速多核 Rust 压缩与解压客户端（支持 ZIP、7Z、OXZ、TAR.ZST 等 12 种格式）'
+Set-ItemProperty -LiteralPath $capKey -Name 'ApplicationDescription' -Value '极速多核 Rust 压缩与解压客户端（支持 ZIP、7Z、RAR、OXZ、TAR.ZST 等 13 种格式）'
 Set-ItemProperty -LiteralPath $capKey -Name 'ApplicationIcon' -Value $iconSpec
 
 foreach ($kv in $extSpecs.GetEnumerator()) {
@@ -195,6 +196,6 @@ Set-ItemProperty -LiteralPath $ctxDirQuickKey -Name 'Icon' -Value $iconSpec
 Set-ItemProperty -LiteralPath "$ctxDirQuickKey\command" -Name '(Default)' -Value $quickZipCmd
 
 Notify-ShellChanged
-Write-Host "Registered OxideZip v1.0.1 per-extension ProgIDs, Default Apps, and Explorer integration."
+Write-Host "Registered OxideZip v1.3.0 per-extension ProgIDs, Default Apps, and Explorer integration."
 Write-Host "  EXE : $GuiExePath"
 Write-Host "  ICON: $iconSpec"

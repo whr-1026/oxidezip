@@ -608,7 +608,10 @@ fn extract_handles_empty_and_nonexistent_nested_dest() {
         &cancel,
     )
     .unwrap();
-    assert_eq!(Path::new(&sum_empty.output_path), tmp.path());
+    assert_eq!(
+        fs::canonicalize(&sum_empty.output_path).unwrap(),
+        fs::canonicalize(tmp.path()).unwrap()
+    );
     assert_eq!(
         fs::read_to_string(tmp.path().join("hello_path.txt")).unwrap(),
         "default path verification ok"
@@ -1260,4 +1263,207 @@ fn parallel_multi_member_gz_bz2_and_safe_path_cache() {
         .resolve_overwrite(&p1, oxidezip_core::OverwritePolicy::Skip)
         .unwrap()
         .is_none());
+}
+
+fn build_stored_rar4(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    // RAR4 signature (7 bytes)
+    out.extend_from_slice(b"Rar!\x1A\x07\x00");
+
+    // Main archive header (13 bytes)
+    let mut main_hdr = [0u8; 13];
+    main_hdr[2] = 0x73; // HEAD_TYPE = MAIN_HEAD
+    main_hdr[5..7].copy_from_slice(&13u16.to_le_bytes());
+    let main_crc = (crc32fast::hash(&main_hdr[2..]) & 0xFFFF) as u16;
+    main_hdr[0..2].copy_from_slice(&main_crc.to_le_bytes());
+    out.extend_from_slice(&main_hdr);
+
+    for &(name, data) in files {
+        let name_bytes = name.as_bytes();
+        let head_size = (32 + name_bytes.len()) as u16;
+        let mut hdr = Vec::with_capacity(head_size as usize);
+        hdr.extend_from_slice(&[0u8; 2]); // placeholder HEAD_CRC
+        hdr.push(0x74); // HEAD_TYPE = FILE_HEAD
+        hdr.extend_from_slice(&0x8000u16.to_le_bytes()); // LONG_BLOCK
+        hdr.extend_from_slice(&head_size.to_le_bytes());
+        hdr.extend_from_slice(&(data.len() as u32).to_le_bytes()); // PACK_SIZE
+        hdr.extend_from_slice(&(data.len() as u32).to_le_bytes()); // UNP_SIZE
+        hdr.push(2); // HOST_OS = Windows
+        hdr.extend_from_slice(&crc32fast::hash(data).to_le_bytes()); // FILE_CRC
+        hdr.extend_from_slice(&0x5821_0000u32.to_le_bytes()); // FTIME
+        hdr.push(20); // UNP_VER
+        hdr.push(0x30); // METHOD = Store
+        hdr.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes()); // NAME_SIZE
+        hdr.extend_from_slice(&0x20u32.to_le_bytes()); // ATTR = archive file
+        hdr.extend_from_slice(name_bytes);
+        let head_crc = (crc32fast::hash(&hdr[2..]) & 0xFFFF) as u16;
+        hdr[0..2].copy_from_slice(&head_crc.to_le_bytes());
+        out.extend_from_slice(&hdr);
+        out.extend_from_slice(data);
+    }
+
+    // End-of-archive header (7 bytes)
+    let mut end_hdr = [0u8; 7];
+    end_hdr[2] = 0x7B; // HEAD_TYPE = ENDARC_HEAD
+    end_hdr[3..5].copy_from_slice(&0x4000u16.to_le_bytes()); // SKIP_IF_UNKNOWN
+    end_hdr[5..7].copy_from_slice(&7u16.to_le_bytes());
+    let end_crc = (crc32fast::hash(&end_hdr[2..]) & 0xFFFF) as u16;
+    end_hdr[0..2].copy_from_slice(&end_crc.to_le_bytes());
+    out.extend_from_slice(&end_hdr);
+    out
+}
+
+#[test]
+fn rar_detect_list_extract_preview_convert_and_security() {
+    let tmp = TempDir::new().unwrap();
+    let cancel = CancelToken::new();
+
+    // 1. RAR5 magic detection without .rar extension
+    let rar5_magic_path = tmp.path().join("magic_probe.bin");
+    fs::write(&rar5_magic_path, b"Rar!\x1A\x07\x01\x00\x00\x00\x00\x00").unwrap();
+    assert_eq!(
+        oxidezip_core::detect_format(&rar5_magic_path).unwrap(),
+        ArchiveFormat::Rar
+    );
+
+    // 2. Valid multi-file stored RAR4 round-trip
+    let rar_path = tmp.path().join("sample.rar");
+    let readme = b"Hello OxideZip RAR!";
+    let nums = [1u8, 2, 3, 4, 5];
+    let rar_bytes = build_stored_rar4(&[("docs/readme.txt", readme), ("data/nums.bin", &nums)]);
+    fs::write(&rar_path, &rar_bytes).unwrap();
+
+    assert_eq!(
+        oxidezip_core::detect_format(&rar_path).unwrap(),
+        ArchiveFormat::Rar
+    );
+
+    let entries = list(&rar_path, None).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().all(|e| e.method == "RAR" && !e.is_dir));
+
+    let info = archive_info(&rar_path, None).unwrap();
+    assert_eq!(info.format, ArchiveFormat::Rar);
+    assert_eq!(info.file_count, 2);
+    assert_eq!(info.total_size, (readme.len() + nums.len()) as u64);
+
+    let tested = test_archive(&rar_path, None, None, &cancel).unwrap();
+    assert!(tested.ok);
+    assert_eq!(tested.bytes_verified, (readme.len() + nums.len()) as u64);
+
+    let preview = read_entry_bytes(&rar_path, "docs/readme.txt", None, 1024).unwrap();
+    assert_eq!(preview, readme);
+
+    // Smart extract creates sample/docs/readme.txt and sample/data/nums.bin
+    let ext_dir = tmp.path().join("out_smart");
+    extract(
+        &rar_path,
+        &ext_dir,
+        &ExtractOptions {
+            smart_extract: true,
+            ..Default::default()
+        },
+        None,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(ext_dir.join("sample/docs/readme.txt")).unwrap(),
+        readme
+    );
+    assert_eq!(
+        fs::read(ext_dir.join("sample/data/nums.bin")).unwrap(),
+        nums
+    );
+
+    // Selective extract extracts ONLY docs/readme.txt
+    let sel_dir = tmp.path().join("out_sel");
+    oxidezip_core::extract_entries(
+        &rar_path,
+        &["docs/readme.txt".to_string()],
+        &sel_dir,
+        &ExtractOptions::default(),
+        None,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(fs::read(sel_dir.join("docs/readme.txt")).unwrap(), readme);
+    assert!(!sel_dir.join("data/nums.bin").exists());
+
+    // Flat single-entry extract
+    let flat_dir = tmp.path().join("out_flat");
+    extract_single_entry(
+        &rar_path,
+        "docs/readme.txt",
+        &flat_dir,
+        &ExtractOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(fs::read(flat_dir.join("readme.txt")).unwrap(), readme);
+
+    // Convert RAR -> ZIP
+    let out_zip = tmp.path().join("converted.zip");
+    oxidezip_core::convert_archive(
+        &rar_path,
+        &out_zip,
+        None,
+        &CompressOptions {
+            format: Some(ArchiveFormat::Zip),
+            ..Default::default()
+        },
+        None,
+        &cancel,
+    )
+    .unwrap();
+    let zip_entries = list(&out_zip, None).unwrap();
+    assert_eq!(zip_entries.iter().filter(|e| !e.is_dir).count(), 2);
+
+    // Read-only enforcement: compress/add/delete targeting RAR must fail cleanly
+    let dummy = tmp.path().join("dummy.txt");
+    fs::write(&dummy, b"x").unwrap();
+    assert!(matches!(
+        compress(
+            std::slice::from_ref(&dummy),
+            &tmp.path().join("blocked.rar"),
+            &CompressOptions::default(),
+            None,
+            &cancel
+        ),
+        Err(OxideError::UnsupportedFormat(_))
+    ));
+    assert!(matches!(
+        oxidezip_core::add_entries(
+            &rar_path,
+            std::slice::from_ref(&dummy),
+            "",
+            &CompressOptions::default(),
+            None,
+            &cancel
+        ),
+        Err(OxideError::UnsupportedFormat(_))
+    ));
+    assert!(matches!(
+        oxidezip_core::delete_entries(&rar_path, &["docs/readme.txt".to_string()], None, &cancel),
+        Err(OxideError::UnsupportedFormat(_))
+    ));
+
+    // 3. Zip Slip security guard on RAR
+    let evil_rar = tmp.path().join("evil.rar");
+    fs::write(
+        &evil_rar,
+        build_stored_rar4(&[("../evil_rar_escape.txt", b"pwned")]),
+    )
+    .unwrap();
+    let jail = tmp.path().join("jail");
+    let evil_res = extract(&evil_rar, &jail, &ExtractOptions::default(), None, &cancel);
+    assert!(
+        evil_res.is_err(),
+        "Expected Zip Slip RAR extraction to fail, got: {evil_res:?}"
+    );
+    assert!(!tmp.path().join("evil_rar_escape.txt").exists());
+
+    // 4. Corrupt RAR must propagate error (never return empty Ok)
+    let broken_rar = tmp.path().join("broken.rar");
+    fs::write(&broken_rar, b"Rar!\x1A\x07\x00CORRUPT").unwrap();
+    assert!(list(&broken_rar, None).is_err());
 }

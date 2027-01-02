@@ -9,6 +9,7 @@ use std::path::Path;
 pub enum ArchiveFormat {
     Zip,
     SevenZ,
+    Rar,
     Oxz,
     Tar,
     TarGz,
@@ -26,6 +27,7 @@ impl ArchiveFormat {
     pub const ALL: &'static [ArchiveFormat] = &[
         ArchiveFormat::Zip,
         ArchiveFormat::SevenZ,
+        ArchiveFormat::Rar,
         ArchiveFormat::Oxz,
         ArchiveFormat::TarZst,
         ArchiveFormat::TarGz,
@@ -58,6 +60,8 @@ impl ArchiveFormat {
             Some(Self::Zip)
         } else if name.ends_with(".7z") {
             Some(Self::SevenZ)
+        } else if name.ends_with(".rar") || name.ends_with(".cbr") {
+            Some(Self::Rar)
         } else if name.ends_with(".oxz") {
             Some(Self::Oxz)
         } else if name.ends_with(".tar") {
@@ -80,6 +84,7 @@ impl ArchiveFormat {
         match name.trim().to_ascii_lowercase().trim_start_matches('.') {
             "zip" => Some(Self::Zip),
             "7z" | "sevenz" | "7zip" => Some(Self::SevenZ),
+            "rar" | "cbr" => Some(Self::Rar),
             "oxz" => Some(Self::Oxz),
             "tar" => Some(Self::Tar),
             "tar.gz" | "tgz" | "targz" => Some(Self::TarGz),
@@ -127,6 +132,11 @@ impl ArchiveFormat {
         if bytes.len() >= 6 && bytes[..6] == [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C] {
             return Some(Self::SevenZ);
         }
+        if (bytes.len() >= 8 && bytes[..8] == [0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00])
+            || (bytes.len() >= 7 && bytes[..7] == [0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00])
+        {
+            return Some(Self::Rar);
+        }
         if bytes.len() >= 2 && bytes[0] == 0x1F && bytes[1] == 0x8B {
             return match ext_fmt {
                 Some(Self::TarGz) => Some(Self::TarGz),
@@ -158,6 +168,10 @@ impl ArchiveFormat {
         ext_fmt
     }
 
+    pub fn supports_compress(self) -> bool {
+        !matches!(self, Self::Rar)
+    }
+
     pub fn supports_encryption(self) -> bool {
         matches!(self, Self::Zip | Self::SevenZ)
     }
@@ -169,7 +183,17 @@ impl ArchiveFormat {
     pub fn supports_multithread(self) -> bool {
         matches!(
             self,
-            Self::Zip | Self::SevenZ | Self::Oxz | Self::Zst | Self::TarZst
+            Self::Zip
+                | Self::SevenZ
+                | Self::Oxz
+                | Self::TarGz
+                | Self::TarZst
+                | Self::TarXz
+                | Self::TarBz2
+                | Self::Gz
+                | Self::Zst
+                | Self::Xz
+                | Self::Bz2
         )
     }
 
@@ -177,6 +201,7 @@ impl ArchiveFormat {
         match self {
             Self::Zip => "zip",
             Self::SevenZ => "7z",
+            Self::Rar => "rar",
             Self::Oxz => "oxz",
             Self::Tar => "tar",
             Self::TarGz => "tar.gz",
@@ -194,6 +219,7 @@ impl ArchiveFormat {
         match self {
             Self::Zip => "ZIP (Deflate / AES-256)",
             Self::SevenZ => "7-Zip (LZMA2 / AES-256)",
+            Self::Rar => "RAR (RAR4 / RAR5 Read-Only)",
             Self::Oxz => "OXZ (Pure-Rust LZSS+Huffman)",
             Self::Tar => "TAR (Uncompressed)",
             Self::TarGz => "TAR.GZ (Gzip)",
@@ -211,6 +237,7 @@ impl ArchiveFormat {
         match self {
             Self::Zip => "ZIP",
             Self::SevenZ => "7Z",
+            Self::Rar => "RAR",
             Self::Oxz => "OXZ",
             Self::Tar => "TAR",
             Self::TarGz => "TAR.GZ",
@@ -244,6 +271,8 @@ impl ArchiveFormat {
             ".tbz",
             ".zip",
             ".7z",
+            ".rar",
+            ".cbr",
             ".oxz",
             ".tar",
             ".gzip",

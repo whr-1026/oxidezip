@@ -114,8 +114,10 @@ pub fn compress(
     })
 }
 
-pub fn list(format: ArchiveFormat, path: &Path) -> Result<Vec<ArchiveEntry>> {
-    let reader = open_tar_reader(format, path)?;
+pub(crate) fn list_from_reader<R: Read>(
+    format: ArchiveFormat,
+    reader: R,
+) -> Result<Vec<ArchiveEntry>> {
     let mut ar = tar::Archive::new(reader);
     let mut entries = Vec::new();
     for entry_res in ar.entries()? {
@@ -138,6 +140,11 @@ pub fn list(format: ArchiveFormat, path: &Path) -> Result<Vec<ArchiveEntry>> {
     Ok(entries)
 }
 
+pub fn list(format: ArchiveFormat, path: &Path) -> Result<Vec<ArchiveEntry>> {
+    let reader = open_tar_reader(format, path)?;
+    list_from_reader(format, reader)
+}
+
 fn matches_any_target(entry_path: &str, targets: &[String]) -> bool {
     let norm = normalize_entry_path(entry_path);
     targets.iter().any(|raw| {
@@ -152,30 +159,22 @@ enum TarWriteCmd {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn extract_selected(
+pub(crate) fn extract_selected_from_reader<R: Read>(
     format: ArchiveFormat,
     archive: &Path,
+    root: &Path,
+    reader: R,
     selected: Option<&[String]>,
     flatten: bool,
-    dest: &Path,
     options: &ExtractOptions,
     progress: Option<ProgressCallback>,
     cancel: &CancelToken,
 ) -> Result<OperationSummary> {
     let start = Instant::now();
-    // Pre-scan paths when smart_extract is requested for full extraction.
-    let root = if selected.is_none() && options.smart_extract {
-        let listed = list(format, archive)?;
-        let paths: Vec<String> = listed.into_iter().map(|e| e.path).collect();
-        determine_extract_root(dest, archive, &paths, true)
-    } else {
-        dest.to_path_buf()
-    };
     let root_is_fresh = !root.exists();
-    fs::create_dir_all(&root)?;
-    let mut path_cache = SafePathCache::new(&root, root_is_fresh)?;
+    fs::create_dir_all(root)?;
+    let mut path_cache = SafePathCache::new(root, root_is_fresh)?;
 
-    let reader = open_tar_reader(format, archive)?;
     let mut ar = tar::Archive::new(reader);
     let budget = BudgetTracker::new(options.max_total_size);
     let mut copy_buf = vec![0u8; 256 * 1024];
@@ -399,6 +398,31 @@ pub fn extract_selected(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn extract_selected(
+    format: ArchiveFormat,
+    archive: &Path,
+    selected: Option<&[String]>,
+    flatten: bool,
+    dest: &Path,
+    options: &ExtractOptions,
+    progress: Option<ProgressCallback>,
+    cancel: &CancelToken,
+) -> Result<OperationSummary> {
+    // Pre-scan paths when smart_extract is requested for full extraction.
+    let root = if selected.is_none() && options.smart_extract {
+        let listed = list(format, archive)?;
+        let paths: Vec<String> = listed.into_iter().map(|e| e.path).collect();
+        determine_extract_root(dest, archive, &paths, true)
+    } else {
+        dest.to_path_buf()
+    };
+    let reader = open_tar_reader(format, archive)?;
+    extract_selected_from_reader(
+        format, archive, &root, reader, selected, flatten, options, progress, cancel,
+    )
+}
+
 pub fn extract(
     format: ArchiveFormat,
     archive: &Path,
@@ -412,12 +436,11 @@ pub fn extract(
     )
 }
 
-pub fn test_archive(
+pub(crate) fn test_from_reader<R: Read>(
     format: ArchiveFormat,
-    archive: &Path,
+    reader: R,
     cancel: &CancelToken,
 ) -> Result<TestResult> {
-    let reader = open_tar_reader(format, archive)?;
     let mut ar = tar::Archive::new(reader);
     let budget = BudgetTracker::new(u64::MAX);
     let mut copy_buf = vec![0u8; 256 * 1024];
@@ -443,14 +466,21 @@ pub fn test_archive(
     })
 }
 
-pub fn read_entry_bytes(
+pub fn test_archive(
     format: ArchiveFormat,
     archive: &Path,
+    cancel: &CancelToken,
+) -> Result<TestResult> {
+    let reader = open_tar_reader(format, archive)?;
+    test_from_reader(format, reader, cancel)
+}
+
+pub(crate) fn read_entry_from_reader<R: Read>(
+    reader: R,
     entry_path: &str,
     max_bytes: usize,
 ) -> Result<Vec<u8>> {
     let norm = normalize_entry_path(entry_path);
-    let reader = open_tar_reader(format, archive)?;
     let mut ar = tar::Archive::new(reader);
     for entry_res in ar.entries()? {
         let entry = entry_res?;
@@ -464,4 +494,14 @@ pub fn read_entry_bytes(
         }
     }
     Err(OxideError::EntryNotFound(entry_path.to_string()))
+}
+
+pub fn read_entry_bytes(
+    format: ArchiveFormat,
+    archive: &Path,
+    entry_path: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>> {
+    let reader = open_tar_reader(format, archive)?;
+    read_entry_from_reader(reader, entry_path, max_bytes)
 }

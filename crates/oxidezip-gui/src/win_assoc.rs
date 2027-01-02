@@ -8,11 +8,13 @@
 //!
 //! Never modifies, deletes, or spoofs Windows `UserChoice` / `UserChoiceLatest` hashes.
 
+#[cfg(any(windows, test))]
 pub const LEGACY_PROG_ID: &str = "OxideZip.Archive";
 
 pub const ARCHIVE_EXT_SPECS: &[(&str, &str)] = &[
     (".zip", "ZIP 压缩包"),
     (".7z", "7Z 压缩包"),
+    (".rar", "RAR 压缩包"),
     (".oxz", "OXZ 压缩包"),
     (".tar", "TAR 归档包"),
     (".gz", "GZIP 压缩包"),
@@ -29,6 +31,7 @@ pub const ARCHIVE_EXT_SPECS: &[(&str, &str)] = &[
     (".001", "分卷压缩包"),
 ];
 
+#[cfg(any(windows, test))]
 pub fn prog_id_for_ext(ext: &str) -> String {
     format!("OxideZip.{}", ext.trim_start_matches('.'))
 }
@@ -83,7 +86,7 @@ mod win32 {
 
     const APP_NAME: &str = "OxideZip";
     const APP_DESC: &str =
-        "极速多核 Rust 压缩与解压客户端（支持 ZIP、7Z、OXZ、TAR.ZST 等 12 种格式）";
+        "极速多核 Rust 压缩与解压客户端（支持 ZIP、7Z、RAR、OXZ、TAR.ZST 等 13 种格式）";
     const APP_KEY: &str = r"Software\Classes\Applications\oxidezip-gui.exe";
     const APP_PATHS_KEY: &str =
         r"Software\Microsoft\Windows\CurrentVersion\App Paths\oxidezip-gui.exe";
@@ -567,19 +570,20 @@ mod tests {
     fn prog_id_for_ext_uses_clean_per_extension_ids() {
         assert_eq!(prog_id_for_ext(".zip"), "OxideZip.zip");
         assert_eq!(prog_id_for_ext(".7z"), "OxideZip.7z");
+        assert_eq!(prog_id_for_ext(".rar"), "OxideZip.rar");
         assert_eq!(prog_id_for_ext(".001"), "OxideZip.001");
     }
 
     #[test]
     fn archive_ext_specs_are_complete_and_unique() {
-        assert_eq!(ARCHIVE_EXT_SPECS.len(), 16);
+        assert_eq!(ARCHIVE_EXT_SPECS.len(), 17);
         let mut seen = BTreeSet::new();
         for &(ext, desc) in ARCHIVE_EXT_SPECS {
             assert!(ext.starts_with('.'), "missing dot: {ext}");
             assert!(!desc.is_empty(), "empty desc for {ext}");
             assert!(seen.insert(ext), "duplicate ext: {ext}");
         }
-        for req in [".zip", ".7z", ".oxz", ".tar", ".zst", ".001"] {
+        for req in [".zip", ".7z", ".rar", ".oxz", ".tar", ".zst", ".001"] {
             assert!(seen.contains(req), "missing required ext: {req}");
         }
     }
@@ -587,6 +591,6 @@ mod tests {
     #[test]
     fn query_summary_never_panics() {
         let s = query_summary();
-        assert_eq!(s.total_count, 16);
+        assert_eq!(s.total_count, 17);
     }
 }

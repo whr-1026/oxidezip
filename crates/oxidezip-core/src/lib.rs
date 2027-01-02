@@ -65,6 +65,9 @@ pub fn compress(
         ArchiveFormat::SevenZ => {
             formats::sevenz_fmt::compress(inputs, output, options, progress, cancel)
         }
+        ArchiveFormat::Rar => Err(OxideError::UnsupportedFormat(
+            "Creating .rar archives is proprietary to WinRAR; OxideZip supports RAR browsing, extraction, and conversion to ZIP/7Z/OXZ".to_string(),
+        )),
         ArchiveFormat::Oxz => formats::oxz::compress(inputs, output, options, progress, cancel),
         ArchiveFormat::Tar
         | ArchiveFormat::TarGz
@@ -96,6 +99,7 @@ pub fn list(archive: &Path, password: Option<&str>) -> Result<Vec<ArchiveEntry>>
     match format {
         ArchiveFormat::Zip => formats::zip_fmt::list(archive),
         ArchiveFormat::SevenZ => formats::sevenz_fmt::list(archive, password),
+        ArchiveFormat::Rar => formats::rar_fmt::list(archive),
         ArchiveFormat::Oxz => formats::oxz::list(archive),
         ArchiveFormat::Tar
         | ArchiveFormat::TarGz
@@ -166,6 +170,9 @@ pub fn extract(
         ArchiveFormat::SevenZ => {
             formats::sevenz_fmt::extract(archive, effective_dest, options, progress, cancel)
         }
+        ArchiveFormat::Rar => {
+            formats::rar_fmt::extract(archive, effective_dest, options, progress, cancel)
+        }
         ArchiveFormat::Oxz => {
             formats::oxz::extract(archive, effective_dest, options, progress, cancel)
         }
@@ -221,6 +228,15 @@ pub fn extract_single_entry(
             None,
             &cancel,
         ),
+        ArchiveFormat::Rar => formats::rar_fmt::extract_selected(
+            archive,
+            Some(&selected),
+            true,
+            dest_dir,
+            options,
+            None,
+            &cancel,
+        ),
         ArchiveFormat::Tar
         | ArchiveFormat::TarGz
         | ArchiveFormat::TarZst
@@ -254,6 +270,7 @@ pub fn test_archive(
         ArchiveFormat::SevenZ => {
             formats::sevenz_fmt::test_archive(archive, password, progress, cancel)
         }
+        ArchiveFormat::Rar => formats::rar_fmt::test_archive(archive, cancel),
         ArchiveFormat::Oxz => formats::oxz::test_archive(archive, progress, cancel),
         ArchiveFormat::Tar
         | ArchiveFormat::TarGz
@@ -281,6 +298,7 @@ pub fn read_entry_bytes(
         ArchiveFormat::SevenZ => {
             formats::sevenz_fmt::read_entry_bytes(archive, entry_path, password, max_bytes)
         }
+        ArchiveFormat::Rar => formats::rar_fmt::read_entry_bytes(archive, entry_path, max_bytes),
         ArchiveFormat::Oxz => formats::oxz::read_entry_bytes(archive, entry_path, max_bytes),
         ArchiveFormat::Tar
         | ArchiveFormat::TarGz

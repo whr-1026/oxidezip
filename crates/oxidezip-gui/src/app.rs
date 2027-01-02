@@ -418,7 +418,7 @@ impl OxideZipApp {
     fn open_convert_dialog(&mut self) {
         if let Some(ref arc) = self.display_archive {
             let cur_fmt = self.current_info.as_ref().map(|i| i.format);
-            self.cvt_format = if cur_fmt == Some(ArchiveFormat::Oxz) {
+            self.cvt_format = if matches!(cur_fmt, Some(ArchiveFormat::Oxz | ArchiveFormat::Rar)) {
                 ArchiveFormat::Zip
             } else {
                 ArchiveFormat::Oxz
@@ -440,8 +440,8 @@ impl OxideZipApp {
             .add_filter(
                 "压缩包",
                 &[
-                    "zip", "7z", "oxz", "tar", "gz", "tgz", "zst", "tzst", "xz", "txz", "bz2",
-                    "tbz2", "cbz", "whl", "jar", "001",
+                    "zip", "7z", "rar", "cbr", "oxz", "tar", "gz", "tgz", "zst", "tzst", "xz",
+                    "txz", "bz2", "tbz2", "cbz", "whl", "jar", "001",
                 ],
             )
             .add_filter("所有文件", &["*"])
@@ -532,7 +532,7 @@ impl OxideZipApp {
             && self
                 .current_info
                 .as_ref()
-                .is_some_and(|i| i.format.supports_multiple_files())
+                .is_some_and(|i| i.format.supports_multiple_files() && i.format.supports_compress())
     }
 
     fn open_status_summary(&self) -> String {
@@ -2394,7 +2394,10 @@ impl OxideZipApp {
                                     .selected_text(self.comp_format.short_label())
                                     .width(110.0)
                                     .show_ui(ui, |ui| {
-                                        for &fmt in ArchiveFormat::ALL {
+                                        for &fmt in ArchiveFormat::ALL
+                                            .iter()
+                                            .filter(|f| f.supports_compress())
+                                        {
                                             ui.selectable_value(
                                                 &mut self.comp_format,
                                                 fmt,
@@ -2842,7 +2845,7 @@ impl OxideZipApp {
                     ui.add_space(22.0);
                     ui.label(
                         RichText::new(
-                            "解锁全部高级功能：12 种格式、分卷切片、排除规则、包内增删、格式转换、三合一哈希校验、Hex 查看与性能测速。",
+                            "解锁全部高级功能：13 种格式、分卷切片、排除规则、包内增删、格式转换、三合一哈希校验、Hex 查看与性能测速。",
                         )
                         .size(11.5)
                         .color(p.text_muted),
@@ -3065,7 +3068,10 @@ impl OxideZipApp {
                         }
 
                         if ghost_button(ui, "set_ref_assoc", p, None, "刷新", true)
-                            .on_hover_text("使用系统 AssocQueryStringW 实时重新检测 16 项格式")
+                            .on_hover_text(format!(
+                                "使用系统 AssocQueryStringW 实时重新检测 {} 项格式",
+                                self.assoc_summary.total_count
+                            ))
                             .clicked()
                         {
                             self.assoc_summary = win_assoc::query_summary();
@@ -3247,10 +3253,9 @@ impl OxideZipApp {
                             .selected_text(self.cvt_format.short_label())
                             .width(120.0)
                             .show_ui(ui, |ui| {
-                                for &fmt in ArchiveFormat::ALL
-                                    .iter()
-                                    .filter(|f| f.supports_multiple_files())
-                                {
+                                for &fmt in ArchiveFormat::ALL.iter().filter(|f| {
+                                    f.supports_multiple_files() && f.supports_compress()
+                                }) {
                                     ui.selectable_value(
                                         &mut self.cvt_format,
                                         fmt,

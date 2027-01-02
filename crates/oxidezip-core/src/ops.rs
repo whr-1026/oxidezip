@@ -140,6 +140,15 @@ pub fn extract_entries(
             progress,
             cancel,
         ),
+        ArchiveFormat::Rar => formats::rar_fmt::extract_selected(
+            archive,
+            Some(selected),
+            false,
+            &effective_dest,
+            options,
+            progress,
+            cancel,
+        ),
         ArchiveFormat::Tar
         | ArchiveFormat::TarGz
         | ArchiveFormat::TarZst
@@ -180,7 +189,7 @@ pub fn delete_entries(
 ) -> Result<OperationSummary> {
     let start = Instant::now();
     let format = detect_format(archive)?;
-    if !format.supports_multiple_files() {
+    if !format.supports_multiple_files() || !format.supports_compress() {
         return Err(OxideError::UnsupportedFormat(format!(
             "{} does not support deleting entries",
             format.short_label()
@@ -272,7 +281,7 @@ pub fn add_entries(
 ) -> Result<OperationSummary> {
     let start = Instant::now();
     let format = detect_format(archive)?;
-    if !format.supports_multiple_files() {
+    if !format.supports_multiple_files() || !format.supports_compress() {
         return Err(OxideError::UnsupportedFormat(format!(
             "{} does not support appending entries",
             format.short_label()
