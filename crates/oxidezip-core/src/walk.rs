@@ -73,8 +73,8 @@ fn is_excluded(patterns: &[String], archive_path: &str) -> bool {
     false
 }
 
-fn modified_unix(meta: &std::fs::Metadata) -> Option<i64> {
-    meta.modified().ok().and_then(|t| {
+fn modified_unix(modified: Option<std::time::SystemTime>) -> Option<i64> {
+    modified.and_then(|t| {
         t.duration_since(UNIX_EPOCH)
             .ok()
             .map(|d| d.as_secs() as i64)
@@ -111,7 +111,7 @@ pub fn collect_inputs(
                     archive_path: name,
                     is_dir: false,
                     size: meta.len(),
-                    modified: modified_unix(&meta),
+                    modified: modified_unix(meta.modified().ok()),
                 });
             }
             continue;
@@ -149,17 +149,15 @@ pub fn collect_inputs(
                 continue;
             }
 
-            let dmeta = if follow_symlinks {
-                std::fs::metadata(path)?
-            } else {
-                std::fs::symlink_metadata(path)?
-            };
+            let dmeta = dent
+                .metadata()
+                .map_err(|e| crate::error::OxideError::Io(std::io::Error::other(e.to_string())))?;
             entries.push(InputEntry {
                 disk_path: path.to_path_buf(),
                 archive_path,
                 is_dir: dmeta.is_dir(),
                 size: if dmeta.is_dir() { 0 } else { dmeta.len() },
-                modified: modified_unix(&dmeta),
+                modified: modified_unix(dmeta.modified().ok()),
             });
         }
     }

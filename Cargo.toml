@@ -7,7 +7,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 license = "MIT"
 authors = ["whr-1026"]
@@ -26,7 +26,7 @@ crc32fast = "1.5.6"
 sha2 = "0.11.3"
 flate2 = { version = "1.2.0", default-features = false, features = ["zlib-rs"] }
 bzip2 = "0.6.1"
-zstd = { version = "0.14.6", default-features = false, features = ["zstdmt"] }
+zstd = { version = "0.14.6", default-features = false, features = ["zstdmt", "thin"] }
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "encoder", "xz", "optimization"] }
 tar = "0.4.47"
 zip = { version = "9.10.1", default-features = false, features = ["aes-crypto", "bzip2", "deflate-flate2-zlib-rs", "zstd"] }
@@ -50,3 +50,9 @@ opt-level = 2
 
 [profile.release.package.lzma-rust2]
 opt-level = 2
+
+[profile.release.package.blake3]
+opt-level = 3
+
+[profile.release.package.crc32fast]
+opt-level = 3

@@ -1176,3 +1176,88 @@ fn sevenz_non_power_of_two_dict_and_bench_smoke() {
         assert!(test_archive(&out_7z, None, None, &cancel).unwrap().ok);
     }
 }
+
+#[test]
+fn parallel_multi_member_gz_bz2_and_safe_path_cache() {
+    let tmp = TempDir::new().unwrap();
+    let cancel = CancelToken::new();
+
+    // > 3 MiB input forces multiple 1 MiB parallel members for Gzip & Bzip2!
+    let mut big = Vec::with_capacity(3_400_000);
+    for i in 0..50_000u32 {
+        big.extend_from_slice(
+            format!("parallel-member-row-{i:05}-oxidezip-hyper-speed-payload-abcdef\n").as_bytes(),
+        );
+    }
+    let src_dir = tmp.path().join("pmem");
+    fs::create_dir_all(&src_dir).unwrap();
+    let big_file = src_dir.join("large.log");
+    fs::write(&big_file, &big).unwrap();
+
+    for fmt in [ArchiveFormat::TarGz, ArchiveFormat::TarBz2] {
+        let arc = tmp.path().join(format!("mt.{}", fmt.default_extension()));
+        compress(
+            std::slice::from_ref(&src_dir),
+            &arc,
+            &CompressOptions {
+                format: Some(fmt),
+                level: 5,
+                threads: 4,
+                ..Default::default()
+            },
+            None,
+            &cancel,
+        )
+        .unwrap();
+        assert!(test_archive(&arc, None, None, &cancel).unwrap().ok);
+        let ext = tmp
+            .path()
+            .join(format!("ext_{}", fmt.default_extension().replace('.', "_")));
+        extract(&arc, &ext, &ExtractOptions::default(), None, &cancel).unwrap();
+        assert_eq!(fs::read(ext.join("pmem/large.log")).unwrap(), big);
+    }
+
+    // Single-file multi-member .gz & .bz2
+    for fmt in [ArchiveFormat::Gz, ArchiveFormat::Bz2] {
+        let arc = tmp
+            .path()
+            .join(format!("large.log.{}", fmt.default_extension()));
+        compress(
+            std::slice::from_ref(&big_file),
+            &arc,
+            &CompressOptions {
+                format: Some(fmt),
+                level: 5,
+                threads: 4,
+                ..Default::default()
+            },
+            None,
+            &cancel,
+        )
+        .unwrap();
+        assert!(test_archive(&arc, None, None, &cancel).unwrap().ok);
+        let ext = tmp.path().join(format!("s_{}", fmt.default_extension()));
+        extract(&arc, &ext, &ExtractOptions::default(), None, &cancel).unwrap();
+        assert_eq!(fs::read(ext.join("large.log")).unwrap(), big);
+    }
+
+    // Verify SafePathCache fresh-root fast path handles duplicate Skip policy properly
+    let fresh = tmp.path().join("fresh_root");
+    let is_fresh = !fresh.exists();
+    assert!(is_fresh);
+    fs::create_dir_all(&fresh).unwrap();
+    let mut cache = oxidezip_core::security::SafePathCache::new(&fresh, is_fresh).unwrap();
+    let p1 = cache.resolve_safe(Path::new("sub/a.txt")).unwrap();
+    assert_eq!(p1, fresh.join("sub/a.txt"));
+    assert!(cache
+        .resolve_overwrite(&p1, oxidezip_core::OverwritePolicy::Skip)
+        .unwrap()
+        .is_some());
+    fs::create_dir_all(p1.parent().unwrap()).unwrap();
+    fs::write(&p1, b"exists").unwrap();
+    // Duplicate entry must fall back to real overwrite policy check!
+    assert!(cache
+        .resolve_overwrite(&p1, oxidezip_core::OverwritePolicy::Skip)
+        .unwrap()
+        .is_none());
+}

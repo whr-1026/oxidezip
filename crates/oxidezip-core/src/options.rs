@@ -277,18 +277,32 @@ pub fn effective_threads(requested: usize) -> usize {
     }
 }
 
+/// Run `f` on the global Rayon pool when using all cores (`threads == 0` or `>= avail`),
+/// avoiding expensive per-call `ThreadPool` OS thread creation/teardown.
+pub fn run_in_pool<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
+    let avail = effective_threads(0);
+    if threads == 0 || threads >= avail {
+        f()
+    } else if let Ok(pool) = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.max(1))
+        .build()
+    {
+        pool.install(f)
+    } else {
+        f()
+    }
+}
+
 /// Map unified compression level `0..=9` to zstd's `-7..=22` scale.
 pub fn map_zstd_level(level: u8) -> i32 {
     match level {
         0 => -1,
         1 => 1,
         2 => 2,
-        3 => 3,
-        4 => 5,
-        5 => 7,
-        6 => 9,
-        7 => 12,
-        8 => 16,
+        3..=5 => 3,
+        6 => 5,
+        7 => 9,
+        8 => 14,
         _ => 19,
     }
 }

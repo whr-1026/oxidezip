@@ -129,11 +129,15 @@ pub fn run_benchmark(
             ZipMethod::Deflated,
             "7Z (LZMA2 Solid MT)",
         ),
-        (ArchiveFormat::TarGz, ZipMethod::Deflated, "TAR.GZ (Gzip)"),
+        (
+            ArchiveFormat::TarGz,
+            ZipMethod::Deflated,
+            "TAR.GZ (Gzip MT)",
+        ),
         (
             ArchiveFormat::TarBz2,
             ZipMethod::Deflated,
-            "TAR.BZ2 (Bzip2)",
+            "TAR.BZ2 (Bzip2 MT)",
         ),
         (
             ArchiveFormat::TarXz,

@@ -1,5 +1,6 @@
 use crate::error::{OxideError, Result};
 use crate::options::{CancelToken, OverwritePolicy};
+use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -148,6 +149,71 @@ pub fn resolve_safe_destination(root: &Path, rel: &Path) -> Result<PathBuf> {
     }
     let canon_root = std::fs::canonicalize(root)?;
     resolve_safe_destination_with_canon(root, &canon_root, rel)
+}
+
+/// Fast path-safety and overwrite cache eliminating redundant NTFS `canonicalize`/`exists`
+/// syscalls during extraction while keeping full symlink-escape protection.
+pub struct SafePathCache {
+    root: PathBuf,
+    canon_root: PathBuf,
+    root_is_fresh: bool,
+    verified_dirs: HashSet<PathBuf>,
+    seen_files: HashSet<PathBuf>,
+}
+
+impl SafePathCache {
+    /// Create a cache for extraction root `root`.
+    /// Callers MUST capture `let root_is_fresh = !root.exists();` *before* calling `create_dir_all(&root)`.
+    pub fn new(root: &Path, root_is_fresh: bool) -> Result<Self> {
+        let canon_root = std::fs::canonicalize(root)?;
+        let mut verified_dirs = HashSet::new();
+        verified_dirs.insert(root.to_path_buf());
+        Ok(Self {
+            root: root.to_path_buf(),
+            canon_root,
+            root_is_fresh,
+            verified_dirs,
+            seen_files: HashSet::new(),
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Resolve a pre-sanitized relative path safely within `root`.
+    pub fn resolve_safe(&mut self, rel: &Path) -> Result<PathBuf> {
+        if self.root_is_fresh {
+            return Ok(self.root.join(rel));
+        }
+        let target = self.root.join(rel);
+        if !target.exists() {
+            if let Some(parent) = target.parent() {
+                if self.verified_dirs.contains(parent) {
+                    return Ok(target);
+                }
+            }
+        }
+        let resolved = resolve_safe_destination_with_canon(&self.root, &self.canon_root, rel)?;
+        if let Some(parent) = resolved.parent() {
+            if parent.exists() {
+                self.verified_dirs.insert(parent.to_path_buf());
+            }
+        }
+        Ok(resolved)
+    }
+
+    /// Apply overwrite policy using the fresh-root fast path when no duplicate entry exists.
+    pub fn resolve_overwrite(
+        &mut self,
+        target: &Path,
+        policy: OverwritePolicy,
+    ) -> Result<Option<PathBuf>> {
+        if self.root_is_fresh && self.seen_files.insert(target.to_path_buf()) {
+            return Ok(Some(target.to_path_buf()));
+        }
+        resolve_overwrite_path(target, policy)
+    }
 }
 
 /// Apply the configured overwrite policy to a destination file path.

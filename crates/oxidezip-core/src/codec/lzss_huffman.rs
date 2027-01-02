@@ -50,26 +50,71 @@ fn hash3(data: &[u8], pos: usize) -> usize {
     ((v.wrapping_mul(2_654_435_761)) >> (32 - HASH_BITS)) as usize & HASH_MASK
 }
 
-#[inline]
-fn encode_length(len: usize) -> (u16, u8, u16) {
-    let len_u16 = len as u16;
-    for i in (0..LENGTH_BASE.len()).rev() {
-        if len_u16 >= LENGTH_BASE[i] {
-            return (257 + i as u16, LENGTH_EXTRA[i], len_u16 - LENGTH_BASE[i]);
+const fn build_len_code_table() -> [(u16, u8, u16); MAX_MATCH + 1] {
+    let mut table = [(257u16, 0u8, 0u16); MAX_MATCH + 1];
+    let mut len = MIN_MATCH;
+    while len <= MAX_MATCH {
+        let mut i = LENGTH_BASE.len() - 1;
+        loop {
+            if len as u16 >= LENGTH_BASE[i] {
+                table[len] = (257 + i as u16, LENGTH_EXTRA[i], len as u16 - LENGTH_BASE[i]);
+                break;
+            }
+            if i == 0 {
+                break;
+            }
+            i -= 1;
         }
+        len += 1;
     }
-    (257, 0, 0)
+    table
 }
 
-#[inline]
+const LEN_TABLE: [(u16, u8, u16); MAX_MATCH + 1] = build_len_code_table();
+
+#[inline(always)]
+fn encode_length(len: usize) -> (u16, u8, u16) {
+    LEN_TABLE[len.min(MAX_MATCH)]
+}
+
+#[inline(always)]
 fn encode_dist(dist: usize) -> (u16, u8, u16) {
-    let d = dist as u16;
-    for i in (0..DIST_BASE.len()).rev() {
-        if d >= DIST_BASE[i] {
-            return (i as u16, DIST_EXTRA[i], d - DIST_BASE[i]);
+    if dist <= 4 {
+        return (dist.saturating_sub(1) as u16, 0, 0);
+    }
+    let d = (dist - 1) as u32;
+    let msb = 31 - d.leading_zeros();
+    let extra_bits = (msb - 1) as u8;
+    let code = (msb * 2 + ((d >> extra_bits) & 1)) as u16;
+    let extra_val = (d & ((1u32 << extra_bits) - 1)) as u16;
+    (code, extra_bits, extra_val)
+}
+
+/// Reusable scratch buffers for LZSS hashing to avoid per-block heap allocation.
+pub struct LzssScratch {
+    head: Vec<u32>,
+    prev: Vec<u32>,
+}
+
+impl Default for LzssScratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LzssScratch {
+    pub fn new() -> Self {
+        Self {
+            head: vec![NIL; HASH_SIZE],
+            prev: vec![NIL; WINDOW_SIZE],
         }
     }
-    (0, 0, 0)
+
+    #[inline]
+    fn reset(&mut self) {
+        self.head.fill(NIL);
+        self.prev.fill(NIL);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -99,12 +144,30 @@ fn find_best_match(
     while candidate != NIL && (candidate as usize) >= min_pos && steps < max_chain {
         let cpos = candidate as usize;
         if cpos < pos {
-            // Quick tail check before scanning from start.
+            // Quick tail check before 8-byte word-at-a-time scan.
             if best_len < max_len
                 && input[cpos + best_len] == input[pos + best_len]
                 && input[cpos] == input[pos]
             {
-                let mut len = 1usize;
+                let mut len = 0usize;
+                while len + 8 <= max_len {
+                    let a =
+                        u64::from_ne_bytes(input[cpos + len..cpos + len + 8].try_into().unwrap());
+                    let b = u64::from_ne_bytes(input[pos + len..pos + len + 8].try_into().unwrap());
+                    if a != b {
+                        let diff = a ^ b;
+                        #[cfg(target_endian = "little")]
+                        {
+                            len += (diff.trailing_zeros() >> 3) as usize;
+                        }
+                        #[cfg(target_endian = "big")]
+                        {
+                            len += (diff.leading_zeros() >> 3) as usize;
+                        }
+                        break;
+                    }
+                    len += 8;
+                }
                 while len < max_len && input[cpos + len] == input[pos + len] {
                     len += 1;
                 }
@@ -141,7 +204,7 @@ fn insert_hash(input: &[u8], pos: usize, head: &mut [u32], prev: &mut [u32]) {
     }
 }
 
-fn lzss_tokenize(input: &[u8], level: u8) -> Vec<Token> {
+fn lzss_tokenize_with_scratch(input: &[u8], level: u8, scratch: &mut LzssScratch) -> Vec<Token> {
     let max_chain = match level {
         0 => 0,
         1 => 4,
@@ -161,19 +224,20 @@ fn lzss_tokenize(input: &[u8], level: u8) -> Vec<Token> {
         _ => 128,
     };
 
-    let mut head = vec![NIL; HASH_SIZE];
-    let mut prev = vec![NIL; WINDOW_SIZE];
+    scratch.reset();
+    let head = &mut scratch.head;
+    let prev = &mut scratch.prev;
     let mut tokens = Vec::with_capacity(input.len() / 2 + 16);
 
     let mut pos = 0usize;
     while pos < input.len() {
-        let (mut best_len, mut best_dist) = find_best_match(input, pos, &head, &prev, max_chain);
+        let (mut best_len, mut best_dist) = find_best_match(input, pos, head, prev, max_chain);
 
         if best_len >= MIN_MATCH {
             if use_lazy && best_len < nice_match && pos + 1 + MIN_MATCH <= input.len() {
-                insert_hash(input, pos, &mut head, &mut prev);
+                insert_hash(input, pos, head, prev);
                 let (next_len, next_dist) =
-                    find_best_match(input, pos + 1, &head, &prev, max_chain / 2 + 1);
+                    find_best_match(input, pos + 1, head, prev, max_chain / 2 + 1);
                 if next_len > best_len + 1 {
                     // Emit literal now and take the better match at pos + 1.
                     tokens.push(Token::Literal(input[pos]));
@@ -186,7 +250,7 @@ fn lzss_tokenize(input: &[u8], level: u8) -> Vec<Token> {
                         dist: best_dist as u16,
                     });
                     for i in 1..best_len {
-                        insert_hash(input, pos + i, &mut head, &mut prev);
+                        insert_hash(input, pos + i, head, prev);
                     }
                     pos += best_len;
                     continue;
@@ -198,11 +262,11 @@ fn lzss_tokenize(input: &[u8], level: u8) -> Vec<Token> {
                 dist: best_dist as u16,
             });
             for i in 0..best_len {
-                insert_hash(input, pos + i, &mut head, &mut prev);
+                insert_hash(input, pos + i, head, prev);
             }
             pos += best_len;
         } else {
-            insert_hash(input, pos, &mut head, &mut prev);
+            insert_hash(input, pos, head, prev);
             tokens.push(Token::Literal(input[pos]));
             pos += 1;
         }
@@ -615,14 +679,13 @@ fn make_stored_block(input: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Compress a single block using pure-Rust LZSS + length-limited Canonical Huffman coding.
-/// Automatically falls back to Stored mode if compression does not shrink the block.
-pub fn compress_block(input: &[u8], level: u8) -> Vec<u8> {
+/// Compress a single block reusing caller-supplied [`LzssScratch`] buffers.
+pub fn compress_block_with_scratch(input: &[u8], level: u8, scratch: &mut LzssScratch) -> Vec<u8> {
     if level == 0 || input.len() < 16 {
         return make_stored_block(input);
     }
 
-    let tokens = lzss_tokenize(input, level.min(9));
+    let tokens = lzss_tokenize_with_scratch(input, level.min(9), scratch);
     let mut litlen_freqs = [0u64; LITLEN_ALPHABET];
     let mut dist_freqs = [0u64; DIST_ALPHABET];
 
@@ -694,6 +757,16 @@ pub fn compress_block(input: &[u8], level: u8) -> Vec<u8> {
     } else {
         packed
     }
+}
+
+/// Compress a single block using pure-Rust LZSS + length-limited Canonical Huffman coding.
+/// Automatically falls back to Stored mode if compression does not shrink the block.
+pub fn compress_block(input: &[u8], level: u8) -> Vec<u8> {
+    if level == 0 || input.len() < 16 {
+        return make_stored_block(input);
+    }
+    let mut scratch = LzssScratch::new();
+    compress_block_with_scratch(input, level, &mut scratch)
 }
 
 /// Decompress a single OXZ block produced by [`compress_block`] and verify exact output size.
@@ -878,5 +951,29 @@ mod tests {
             .map(|&l| 1u64 << (MAX_CODE_BITS - l as usize))
             .sum();
         assert_eq!(kraft, 1u64 << MAX_CODE_BITS);
+    }
+
+    #[test]
+    fn fast_encode_length_and_dist_match_reference() {
+        for len in MIN_MATCH..=MAX_MATCH {
+            let mut ref_val = (257u16, 0u8, 0u16);
+            for i in (0..LENGTH_BASE.len()).rev() {
+                if len as u16 >= LENGTH_BASE[i] {
+                    ref_val = (257 + i as u16, LENGTH_EXTRA[i], len as u16 - LENGTH_BASE[i]);
+                    break;
+                }
+            }
+            assert_eq!(encode_length(len), ref_val, "length mismatch at {len}");
+        }
+        for dist in 1..=WINDOW_SIZE {
+            let mut ref_val = (0u16, 0u8, 0u16);
+            for i in (0..DIST_BASE.len()).rev() {
+                if dist as u16 >= DIST_BASE[i] {
+                    ref_val = (i as u16, DIST_EXTRA[i], dist as u16 - DIST_BASE[i]);
+                    break;
+                }
+            }
+            assert_eq!(encode_dist(dist), ref_val, "dist mismatch at {dist}");
+        }
     }
 }

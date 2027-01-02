@@ -1,7 +1,8 @@
 //! Safe TAR and compressed TAR (`.tar`, `.tar.gz`, `.tar.zst`, `.tar.xz`, `.tar.bz2`) handling.
 //!
 //! Extraction never calls `tar::Archive::unpack` blindly; every entry path is strictly sanitized
-//! and every payload streams through `LimitedWriter` to defeat Zip Slip and Zip Bomb attacks.
+//! and every payload enforces global byte/entry limits to defeat Zip Slip and Zip Bomb attacks.
+//! Full extraction decouples TAR decompression from NTFS disk writes via a bounded channel.
 
 use crate::error::{OxideError, Result};
 use crate::format::ArchiveFormat;
@@ -11,25 +12,27 @@ use crate::options::{
     ProgressEvent, TestResult,
 };
 use crate::security::{
-    copy_limited, copy_limited_with_buf, normalize_entry_path, resolve_overwrite_path,
-    resolve_safe_destination_with_canon, sanitize_archive_path, strip_leading_components,
-    BudgetTracker,
+    copy_limited_with_buf, normalize_entry_path, sanitize_archive_path, strip_leading_components,
+    BudgetTracker, SafePathCache,
 };
 use crate::smart_extract::determine_extract_root;
 use crate::walk::collect_inputs;
 use bzip2::read::MultiBzDecoder;
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use lzma_rust2::XzReader;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::Instant;
 
+const IN_MEM_FILE_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
 fn open_tar_reader<'a>(format: ArchiveFormat, path: &Path) -> Result<Box<dyn Read + 'a>> {
-    let reader = BufReader::with_capacity(64 * 1024, File::open(path)?);
+    let reader = BufReader::with_capacity(256 * 1024, File::open(path)?);
     match format {
         ArchiveFormat::Tar => Ok(Box::new(reader)),
-        ArchiveFormat::TarGz => Ok(Box::new(GzDecoder::new(reader))),
+        ArchiveFormat::TarGz => Ok(Box::new(MultiGzDecoder::new(reader))),
         ArchiveFormat::TarZst => Ok(Box::new(
             zstd::stream::read::Decoder::new(reader)
                 .map_err(|e| OxideError::Codec(format!("zstd decoder error: {e}")))?,
@@ -65,7 +68,7 @@ pub fn compress(
 
     let out_file = File::create(output)?;
     let writer: Box<dyn Write> = match format {
-        ArchiveFormat::Tar => Box::new(BufWriter::with_capacity(64 * 1024, out_file)),
+        ArchiveFormat::Tar => Box::new(BufWriter::with_capacity(512 * 1024, out_file)),
         _ => make_stream_writer(format, out_file, options.level, options.threads)?,
     };
 
@@ -143,6 +146,11 @@ fn matches_any_target(entry_path: &str, targets: &[String]) -> bool {
     })
 }
 
+enum TarWriteCmd {
+    Dir(PathBuf),
+    File { path: PathBuf, data: Vec<u8> },
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn extract_selected(
     format: ArchiveFormat,
@@ -163,82 +171,215 @@ pub fn extract_selected(
     } else {
         dest.to_path_buf()
     };
+    let root_is_fresh = !root.exists();
     fs::create_dir_all(&root)?;
-    let canon_root = fs::canonicalize(&root)?;
+    let mut path_cache = SafePathCache::new(&root, root_is_fresh)?;
 
     let reader = open_tar_reader(format, archive)?;
     let mut ar = tar::Archive::new(reader);
     let budget = BudgetTracker::new(options.max_total_size);
-    let mut copy_buf = vec![0u8; 64 * 1024];
+    let mut copy_buf = vec![0u8; 256 * 1024];
     let mut count = 0usize;
     let mut matched = 0usize;
     let mut bytes_out = 0u64;
+    let mut first_err: Option<OxideError> = None;
 
-    for entry_res in ar.entries()? {
-        cancel.check()?;
-        let mut entry = entry_res?;
-        count += 1;
-        if count > options.max_entries {
-            return Err(OxideError::TooManyEntries {
-                limit: options.max_entries,
+    // Decouple TAR decompression from NTFS writes via a dedicated writer thread for full extraction.
+    let use_async_writer = selected.is_none();
+    if use_async_writer {
+        let (tx, rx) = mpsc::sync_channel::<TarWriteCmd>(16);
+        let mut writer_err: Option<OxideError> = None;
+
+        std::thread::scope(|scope| {
+            let writer_handle = scope.spawn(move || -> Result<()> {
+                for cmd in rx {
+                    match cmd {
+                        TarWriteCmd::Dir(p) => {
+                            fs::create_dir_all(p)?;
+                        }
+                        TarWriteCmd::File { path, data } => {
+                            if let Some(parent) = path.parent() {
+                                if !parent.as_os_str().is_empty() && !parent.exists() {
+                                    fs::create_dir_all(parent)?;
+                                }
+                            }
+                            let mut f = File::create(&path)?;
+                            f.write_all(&data)?;
+                        }
+                    }
+                }
+                Ok(())
             });
-        }
 
-        let raw_path = entry.path()?.to_string_lossy().into_owned();
-        if selected.is_some_and(|s| !matches_any_target(&raw_path, s)) {
-            continue;
-        }
-        matched += 1;
-        let rel = sanitize_archive_path(&raw_path)?;
-        let Some(rel) = (if selected.is_some() {
-            Some(rel)
-        } else {
-            strip_leading_components(&rel, options.strip_components)
-        }) else {
-            continue;
-        };
-        if rel.as_os_str().is_empty() {
-            continue;
-        }
-        let entry_type = entry.header().entry_type();
+            let loop_res = (|| -> Result<()> {
+                for entry_res in ar.entries()? {
+                    cancel.check()?;
+                    let mut entry = entry_res?;
+                    count += 1;
+                    if count > options.max_entries {
+                        return Err(OxideError::TooManyEntries {
+                            limit: options.max_entries,
+                        });
+                    }
+                    let raw_path = entry.path()?.to_string_lossy().into_owned();
+                    matched += 1;
+                    let rel = sanitize_archive_path(&raw_path)?;
+                    let Some(rel) = strip_leading_components(&rel, options.strip_components) else {
+                        continue;
+                    };
+                    if rel.as_os_str().is_empty() {
+                        continue;
+                    }
+                    let entry_type = entry.header().entry_type();
+                    if entry_type.is_dir() {
+                        if !flatten {
+                            let target = path_cache.resolve_safe(&rel)?;
+                            if tx.send(TarWriteCmd::Dir(target)).is_err() {
+                                break;
+                            }
+                        }
+                    } else if entry_type.is_file() {
+                        let target = if flatten {
+                            let Some(fname) = rel.file_name() else {
+                                continue;
+                            };
+                            path_cache.resolve_safe(Path::new(fname))?
+                        } else {
+                            path_cache.resolve_safe(&rel)?
+                        };
+                        let Some(final_path) =
+                            path_cache.resolve_overwrite(&target, options.overwrite)?
+                        else {
+                            continue;
+                        };
+                        let esize = entry.size();
+                        if esize <= IN_MEM_FILE_MAX_BYTES {
+                            budget.consume(esize)?;
+                            let mut data = Vec::with_capacity(esize as usize);
+                            entry.read_to_end(&mut data)?;
+                            bytes_out += data.len() as u64;
+                            if tx
+                                .send(TarWriteCmd::File {
+                                    path: final_path,
+                                    data,
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        } else {
+                            if let Some(parent) = final_path.parent() {
+                                fs::create_dir_all(parent)?;
+                            }
+                            let mut out =
+                                BufWriter::with_capacity(256 * 1024, File::create(&final_path)?);
+                            let n = copy_limited_with_buf(
+                                &mut entry,
+                                &mut out,
+                                &mut copy_buf,
+                                &budget,
+                                cancel,
+                            )?;
+                            out.flush()?;
+                            bytes_out += n;
+                        }
+                    } else {
+                        // Skip symlinks, hardlinks, device nodes, and FIFOs to prevent symlink-escape attacks.
+                        continue;
+                    }
 
-        if entry_type.is_dir() {
-            if !flatten {
-                let target = resolve_safe_destination_with_canon(&root, &canon_root, &rel)?;
-                fs::create_dir_all(&target)?;
+                    if let Some(ref cb) = progress {
+                        cb(ProgressEvent {
+                            current_file: raw_path,
+                            entries_done: count,
+                            entries_total: 0,
+                            bytes_processed: bytes_out,
+                            bytes_total: 0,
+                        });
+                    }
+                }
+                Ok(())
+            })();
+
+            drop(tx);
+            match writer_handle.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => writer_err = Some(e),
+                Err(_) => {
+                    writer_err = Some(OxideError::Archive(
+                        "TAR writer thread panicked".to_string(),
+                    ))
+                }
             }
-        } else if entry_type.is_file() {
-            let target = if flatten {
-                let Some(fname) = rel.file_name() else {
+            if let Err(e) = loop_res {
+                first_err = Some(e);
+            }
+        });
+
+        if let Some(e) = first_err.or(writer_err) {
+            return Err(e);
+        }
+    } else {
+        for entry_res in ar.entries()? {
+            cancel.check()?;
+            let mut entry = entry_res?;
+            count += 1;
+            if count > options.max_entries {
+                return Err(OxideError::TooManyEntries {
+                    limit: options.max_entries,
+                });
+            }
+
+            let raw_path = entry.path()?.to_string_lossy().into_owned();
+            if selected.is_some_and(|s| !matches_any_target(&raw_path, s)) {
+                continue;
+            }
+            matched += 1;
+            let rel = sanitize_archive_path(&raw_path)?;
+            if rel.as_os_str().is_empty() {
+                continue;
+            }
+            let entry_type = entry.header().entry_type();
+
+            if entry_type.is_dir() {
+                if !flatten {
+                    let target = path_cache.resolve_safe(&rel)?;
+                    fs::create_dir_all(&target)?;
+                }
+            } else if entry_type.is_file() {
+                let target = if flatten {
+                    let Some(fname) = rel.file_name() else {
+                        continue;
+                    };
+                    path_cache.resolve_safe(Path::new(fname))?
+                } else {
+                    path_cache.resolve_safe(&rel)?
+                };
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let Some(final_path) = path_cache.resolve_overwrite(&target, options.overwrite)?
+                else {
                     continue;
                 };
-                resolve_safe_destination_with_canon(&root, &canon_root, Path::new(fname))?
+                let mut out = BufWriter::with_capacity(256 * 1024, File::create(&final_path)?);
+                let n =
+                    copy_limited_with_buf(&mut entry, &mut out, &mut copy_buf, &budget, cancel)?;
+                out.flush()?;
+                bytes_out += n;
             } else {
-                resolve_safe_destination_with_canon(&root, &canon_root, &rel)?
-            };
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let Some(final_path) = resolve_overwrite_path(&target, options.overwrite)? else {
                 continue;
-            };
-            let mut out = BufWriter::with_capacity(64 * 1024, File::create(&final_path)?);
-            let n = copy_limited_with_buf(&mut entry, &mut out, &mut copy_buf, &budget, cancel)?;
-            out.flush()?;
-            bytes_out += n;
-        } else {
-            // Skip symlinks, hardlinks, device nodes, and FIFOs to prevent symlink-escape attacks.
-            continue;
-        }
+            }
 
-        if let Some(ref cb) = progress {
-            cb(ProgressEvent {
-                current_file: raw_path,
-                entries_done: count,
-                entries_total: 0,
-                bytes_processed: bytes_out,
-                bytes_total: 0,
-            });
+            if let Some(ref cb) = progress {
+                cb(ProgressEvent {
+                    current_file: raw_path,
+                    entries_done: count,
+                    entries_total: 0,
+                    bytes_processed: bytes_out,
+                    bytes_total: 0,
+                });
+            }
         }
     }
 
@@ -279,6 +420,7 @@ pub fn test_archive(
     let reader = open_tar_reader(format, archive)?;
     let mut ar = tar::Archive::new(reader);
     let budget = BudgetTracker::new(u64::MAX);
+    let mut copy_buf = vec![0u8; 256 * 1024];
     let mut count = 0usize;
     let mut verified = 0u64;
     let mut sink = io::sink();
@@ -288,7 +430,8 @@ pub fn test_archive(
         let mut entry = entry_res?;
         count += 1;
         if entry.header().entry_type().is_file() {
-            verified += copy_limited(&mut entry, &mut sink, &budget, cancel)?;
+            verified +=
+                copy_limited_with_buf(&mut entry, &mut sink, &mut copy_buf, &budget, cancel)?;
         }
     }
 
